@@ -125,6 +125,7 @@ declare -A SIZE=([${IQ3_S[0]}]=54817524224 [${IQ3_S[1]}]=28800138432
                  [${QWEN4_Q5_FILES[0]}]=27838636640 [${QWEN4_Q5_FILES[1]}]=15360344256
                  [${QWEN4_ABL_FILES[0]}]=24719106144 [${QWEN4_ABL_FILES[1]}]=11520258240
                  [${QWEN4_Q3_FILES[0]}]=19360743520 [${QWEN4_Q3_FILES[1]}]=11520258240
+                 [${QWEN4_Q4M_FILES[0]}]=23664328800 [${QWEN4_Q4M_FILES[1]}]=11520258240
                  [$MMPROJ]=907543008 [$QWEN4_MMPROJ]=899283200)
 declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb86465e0f7d2aca3
                 [${IQ3_S[1]}]=316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113
@@ -144,6 +145,8 @@ declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb8
                 [${QWEN4_ABL_FILES[1]}]=419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
                 [${QWEN4_Q3_FILES[0]}]=8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810
                 [${QWEN4_Q3_FILES[1]}]=419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
+                [${QWEN4_Q4M_FILES[0]}]=d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433
+                [${QWEN4_Q4M_FILES[1]}]=419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
                 [$MMPROJ]=b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0
                 [$QWEN4_MMPROJ]=3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6)
 
@@ -356,7 +359,6 @@ fi
 # disk: what the missing model files and the MTP preparation still need
 need=0
 for f in "${NEEDED[@]}"; do
-  [ -n "${SIZE[$f]:-}" ] || continue
   have=$(stat -L -c %s "$MODELS/$f" 2>/dev/null || stat -L -c %s "$MODELS/$f.part" 2>/dev/null || echo 0)
   need=$((need + ${SIZE[$f]} - have))
 done
@@ -458,22 +460,7 @@ if [ "$MODEL" = qwen4_35b ] && [ "$CHECK" = 0 ] && { [ "$QUANT" = abliterated ] 
 fi
 for f in "${NEEDED[@]}"; do
   p=$MODELS/$f
-  exp_sz=${SIZE[$f]:-}
-  if [ -z "$exp_sz" ]; then
-    if [ -f "$p" ]; then ok "$f"; continue; fi
-    if [ "$CHECK" = 1 ]; then todo "download $f"; continue; fi
-    mkdir -p "$(dirname "$p")"
-    part=$p.part
-    say "downloading $f from ${URL[$f]%/*}"
-    auth=()
-    [ -n "${HF_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $HF_TOKEN")
-    curl -L --fail --retry 5 --retry-delay 20 -C - ${auth[@]+"${auth[@]}"} -o "$part" \
-      "${URL[$f]}" || die "download of $f failed (run again to resume)"
-    mv "$part" "$p"
-    ok "$f"
-    continue
-  fi
-  if [ -f "$p" ] && [ "$(stat -L -c %s "$p")" = "$exp_sz" ] && verified "$f"; then
+  if [ -f "$p" ] && [ "$(stat -L -c %s "$p")" = "${SIZE[$f]}" ] && verified "$f"; then
     ok "$f"
     continue
   fi

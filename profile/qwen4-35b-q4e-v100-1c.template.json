@@ -49,7 +49,7 @@
   "Q4E_V100_TC": "1",
   "Q4E_TABLES_PIN": "1",
   "Q4E_PAGEABLE_CCACHE": "1",
-  "Q4E_ON": "att1,gdns,ehw,khead,dhead,kdense,kple,i2f@2-8,routerw,ehtwo,couple",
+  "Q4E_ON": "att1,gdns,leapin,leaprt,leapmoe,leapflow,mix5,solo,ehw,khead,dhead,kdense,kple,i2f@2-8,routerw,ehtwo,moetd5,hcm2,couple",
   "Q4E_COUPLE": "1",
   "Q4E_DRAFT_RATE": "1"
  }

@@ -171,7 +171,11 @@ bool leap_moe(int T, const MoeCall& m, int sms, cudaStream_t st) {
             lk::k_moe_m<TG, TD><<<nb, 512, lk::moem_sm(T), st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.hx, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, lk::xp_inv(T),
                                                                  lk::moem_n0(T), lk::moem_nb0(T, nb), m.cnt, m.mf);
         } else if (m.hx && sms >= lk::LEAP_T * lk::N / 512) {
+#if defined(Q4E_V100) && Q4E_V100
+            const int nb = std::min(sms, 128);
+#else
             const int nb = std::min(sms, 64);
+#endif
             lk::k_moe_x<TG, TD, true, true><<<nb, 512, 0, st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.hx, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, lk::xp_inv(T), m.cnt, m.mf);
         } else
             lk::k_moe_x<TG, TD, true, false><<<sms, 512, 0, st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.h, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, lk::xp_inv(T), m.cnt, m.mb);

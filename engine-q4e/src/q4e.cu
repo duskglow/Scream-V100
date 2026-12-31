@@ -1647,8 +1647,13 @@ void load_card(Card& k, const GgufMin& g, const Card* sh = nullptr) {
     CK(cudaMemset(k.g_ox, 0xff, (size_t) 2 * TMAX * N * 4));
     CK(cudaMalloc(&k.m_hx, (size_t) 2 * 8 * N * 4));
     CK(cudaMemset(k.m_hx, 0xff, (size_t) 2 * 8 * N * 4));
+#if defined(Q4E_V100) && Q4E_V100
+    CK(cudaMalloc(&k.m_mf, 128 * 4));
+    CK(cudaMemset(k.m_mf, 0, 128 * 4));
+#else
     CK(cudaMalloc(&k.m_mf, 64 * 4));
     CK(cudaMemset(k.m_mf, 0, 64 * 4));
+#endif
     CK(cudaMalloc(&k.m_hz, (size_t) 2 * 8 * N * 4));
     CK(cudaMemset(k.m_hz, 0xff, (size_t) 2 * 8 * N * 4));
     CK(cudaMalloc(&k.m_mz, MOEZ_WORDS * 4));
