@@ -167,8 +167,9 @@ while [ $# -gt 0 ]; do
     --ram) RAM=${2:?--ram 96, 64 or 32}; RAM_SET=1; [ "$RAM" = 96 ] || [ "$RAM" = 64 ] || [ "$RAM" = 32 ] || die "--ram: 96, 64 or 32"; shift 2 ;;
     --coder) CODER=1; shift ;;
     --fast) FAST=1; shift ;;
-    --gpu) GPU=${2:?--gpu A,B}; echo "$GPU" | grep -Eq '^[0-9]+,[0-9]+$' && [ "${GPU%,*}" != "${GPU#*,}" ] ||
-             die "--gpu: two different card numbers as nvidia-smi shows them, e.g. 1,2"; shift 2 ;;
+    --gpu) GPU=${2:?--gpu A,B or N}; echo "$GPU" | grep -Eq '^[0-9]+(,[0-9]+)?$' &&
+             { [ "${GPU%,*}" = "$GPU" ] || [ "${GPU%,*}" != "${GPU#*,}" ]; } ||
+             die "--gpu: two different card numbers (e.g. 0,1) or one card number with q4e (e.g. 0)"; shift 2 ;;
     --p5000) P5000=1; shift ;;
     --v100) V100=1; shift ;;
     --q4e-pf-dp4a) Q4E_PF_DP4A=${2:?--q4e-pf-dp4a 0, 1 or 2}
@@ -192,6 +193,8 @@ if [ -z "$ENGINE" ]; then   # Qwen4-35B-A3B runs on q4e unless --engine split; t
   if [ "$MODEL" = qwen4_35b ]; then ENGINE=q4e; else ENGINE=split; fi
 fi
 [ "$ENGINE" = split ] || [ "$MODEL" = qwen4_35b ] || die "--engine q4e: only with --model qwen4_35b"
+[ "$ENGINE" = q4e ] || [ -z "$GPU" ] || echo "$GPU" | grep -q ',' ||
+  die "--gpu: single card ($GPU) is supported with --model qwen4_35b --engine q4e only"
 [ "$QUANT" = q4_k_xl ] || { [ "$MODEL" = qwen4_35b ] && [ "$ENGINE" = q4e ]; } || die "--quant: with --model qwen4_35b on q4e only"
 [ "$P5000" = 0 ] || [ "$V100" = 0 ] || die "--p5000 and --v100 cannot be used together"
 [ "$V100" = 0 ] || { [ "$MODEL" = qwen4_35b ] && [ "$ENGINE" = q4e ]; } ||
@@ -302,7 +305,11 @@ CARDRE="P100"
 [ "$V100" = 0 ] || { CARDNAME="Tesla V100"; CARDRE="V100|PG500"; }
 if [ -n "$GPU" ]; then
   GPU_LIST=$GPU
-  ok "two $CARDNAME: cards $GPU_LIST (--gpu)"
+  if echo "$GPU_LIST" | grep -q ','; then
+    ok "two $CARDNAME: cards $GPU_LIST (--gpu)"
+  else
+    ok "one $CARDNAME: card $GPU_LIST (--gpu, 1-card mode)"
+  fi
 elif command -v nvidia-smi >/dev/null; then
   p100=$( (nvidia-smi --query-gpu=index,name,pci.bus_id,memory.used --format=csv,noheader,nounits || true) | awk -F', ' -v re="$CARDRE" '$0 ~ re {print $1, $3, $4}' |
     while read -r i bus used; do
@@ -310,7 +317,10 @@ elif command -v nvidia-smi >/dev/null; then
       echo "$i $used $(cat "${SYSFS:-/sys}/bus/pci/devices/$bdf/numa_node" 2>/dev/null || echo -1)"
     done)
   n=$(echo "$p100" | grep -c . || true)
-  if [ "$n" = 2 ]; then
+  if [ "$n" = 1 ] && [ "$ENGINE" = q4e ]; then
+    GPU_LIST=$(echo "$p100" | awk '{print $1}')
+    ok "one $CARDNAME: card $GPU_LIST (1-card mode)"
+  elif [ "$n" = 2 ]; then
     GPU_LIST=$(echo "$p100" | awk '{print $1}' | paste -sd, -)
     ok "two $CARDNAME: cards $GPU_LIST"
   elif [ "$n" -gt 2 ]; then

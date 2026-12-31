@@ -221,12 +221,16 @@ def main():
         sys.exit("--fast: only with --model q4_k_xl (the settings were measured on UD-Q4_K_XL only)")
     if a.fast and a.route_prior != "0":
         sys.exit("--fast sets FNX_ROUTE_PRIOR=1.0 itself: leave --route-prior out")
-    cards = a.gpu.split(",")
-    if len(cards) != 2 or not all(c.strip().isdigit() for c in cards) or cards[0].strip() == cards[1].strip():
-        sys.exit("--gpu: two different card numbers, e.g. 0,1")
+    cards = [c.strip() for c in a.gpu.split(",") if c.strip()]
     template, files = MODELS[a.model]
     if a.engine is None:   # Qwen4-35B-A3B on q4e unless --engine split
         a.engine = "q4e" if a.model == "qwen4_35b" else "split"
+    one_card = len(cards) == 1
+    if one_card:
+        if a.engine != "q4e" or not cards[0].isdigit():
+            sys.exit("--gpu: single card is supported with --engine q4e only (e.g. --gpu 0)")
+    elif len(cards) != 2 or not all(c.isdigit() for c in cards) or cards[0] == cards[1]:
+        sys.exit("--gpu: two different card numbers, e.g. 0,1 (or one card with --engine q4e)")
     if a.one_chat and a.engine != "q4e":
         sys.exit("--one-chat: with --engine q4e only")
     if a.q4e_pf_dp4a and not (a.engine == "q4e" and a.p5000):
@@ -238,11 +242,13 @@ def main():
     if a.engine == "q4e":   # Qwen4-35B-A3B on q4e: its own template and build (pictures: the same encoder, --vision)
         if a.model != "qwen4_35b":
             sys.exit("--engine q4e: only with --model qwen4_35b")
-        if a.v100 and not a.one_chat and a.quant != "q5_k_xl":
+        if one_card:
+            template = "qwen4-35b-q4e-v100-1c.template.json"
+        elif a.v100 and not a.one_chat and a.quant != "q5_k_xl":
             template = "qwen4-35b-q4e-v100-32g.template.json"
         else:
             template = "qwen4-35b-q4e-768k-one.template.json" if a.one_chat else "qwen4-35b-q4e-768k.template.json"
-        if a.quant == "q5_k_xl":   # one conversation anyway: the four-chat template without its extra slots (below)
+        if a.quant == "q5_k_xl" and not one_card:   # one conversation anyway: the four-chat template without its extra slots (below)
             template = "qwen4-35b-q4e-768k.template.json"
         if not a.exe:
             bdir = "build-p5000" if a.p5000 else "build-v100" if a.v100 else "build"
@@ -282,7 +288,15 @@ def main():
                       "(the new writing kernels are checked on two Tesla P100 only)", file=sys.stderr)
     if a.v100 and a.engine == "q4e":
         cfg["env"]["Q4E_V100_TC"] = "1"
-        cfg["env"].setdefault("Q4E_PF_CHUNK", "4096")
+        cfg["env"].setdefault("Q4E_PF_CHUNK", "2048" if one_card else "4096")
+    if one_card and a.engine == "q4e":
+        cfg["env"]["Q4E_ONE_CARD"] = "1"
+        if a.one_chat:
+            if "--batch" in cfg["args"]:
+                i = cfg["args"].index("--batch")
+                del cfg["args"][i:i + 2]
+            cfg["env"].pop("Q4E_SLOT_CTX", None)
+            cfg["env"].pop("Q4E_SLOT_TIER", None)
     if a.engine == "q4e" and a.quant != "q4_k_xl":
         name, cfg["model_name"] = QWEN4_QUANTS[a.quant]
         files = [name.format(i) for i in (1, 2)]

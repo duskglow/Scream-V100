@@ -173,7 +173,7 @@ __global__ void __launch_bounds__((RW + 1) * 32) k_moe_z(const uint8_t* G, const
 #pragma unroll
             for (int k = 0; k < 3; ++k) {
                 const int i = bk * 74 + lane + 32 * k;
-                if (lane + 32 * k < 74 && i < LEAP_T * N / 4) ((uint4*) (h + (m0 & 1u ? (size_t) LEAP_T * N : 0)))[i] = make_uint4(XNONE, XNONE, XNONE, XNONE);
+                if (lane + 32 * k < 74 && i < LEAP_T * N / 4) q4e_stcg_u4(((uint4*) (h + (m0 & 1u ? (size_t) LEAP_T * N : 0))) + i, make_uint4(XNONE, XNONE, XNONE, XNONE));
             }
             if (lane == 0) mf[bk] = m0 + 1u;
             if (lane == 0 && b == 0) mf[MZ_BASE + 2 + 2 * gp + (m0 & 1u ? 0 : 1)] = ((m0 & 1u ? bs.y : bs.x) + (unsigned) (ALL - FIX)) & 0x7FFFFFFFu;   // where the counter will stand then
@@ -356,7 +356,7 @@ __global__ void __launch_bounds__((RW + 1) * 32) k_moe_z(const uint8_t* G, const
         v += __shfl_xor_sync(0xffffffffu, v, 2);
         v += __shfl_xor_sync(0xffffffffu, v, 1);
         const float o = __shfl_xor_sync(0xffffffffu, v, 16), r = my_silu(v) * o;
-        if (lane == 0) hn[now] = r;
+        if (lane == 0) q4e_stcg_f32(hn + now, r);
 #ifdef Q4E_STAMP
         if (first) Q4E_ST(6);
 #endif

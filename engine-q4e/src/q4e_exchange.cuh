@@ -13,6 +13,7 @@
 //   rows of the exchange before, which a kernel sent that ran after the one that read slot s and put XNIL back.
 #pragma once
 #include "q4e_win.cuh"
+#include "q4e_meet.cuh"
 
 namespace q4e {
 
@@ -57,7 +58,7 @@ __device__ __forceinline__ float x_take(unsigned* p, unsigned u) {
         if (n == 1u << 27) __trap();   // half a minute and more: the other card is gone
         u = q4e_ldcv_u32(p);
     }
-    *p = XNIL;
+    q4e_stcg_u32(p, XNIL);
     return __uint_as_float(u);
 }
 // warp_sum(a) in lanes 0..15 and warp_sum(b) in lanes 16..31, in 5 shuffles instead of 10: every step adds the same two values, so the same bits
@@ -93,7 +94,7 @@ __device__ __forceinline__ void xc_combine(int b, int t, const float* part, unsi
         m = q4e_ldcv_u32(own + at);
     } else {
         m = x_bits(part[at]);
-        peer[at] = m;
+        q4e_stwt_u32(peer + at, m);
     }
     const float gl = sigm(inj);   // stream (lane & 3)'s gate, then all four
 #pragma unroll
@@ -227,8 +228,8 @@ k_gq8x(const int8_t* __restrict__ q, const __half* __restrict__ d, const float* 
             if (k < nr && b0 + k < N) {
                 const unsigned v = ys[p & 1][tid];
                 const size_t at = zo + (size_t) t * N + b0 + k;
-                peer[at] = v;
-                own[at] = v;
+                q4e_stwt_u32(peer + at, v);
+                q4e_stcg_u32(own + at, v);
             }
         }
     }
@@ -292,8 +293,8 @@ __global__ void __launch_bounds__(256, 4) k_w_moe_down3x(const uint8_t* __restri
         if (tid < RB) {
             const unsigned v = ys[p][tid];
             const size_t at = (size_t) t * N + yb * RB + tid;
-            peer[at] = v;
-            own[at] = v;
+            q4e_stwt_u32(peer + at, v);
+            q4e_stcg_u32(own + at, v);
         }
     }
     const int e = blockIdx.y - (gy - N / 256);
@@ -455,7 +456,7 @@ __global__ void __launch_bounds__(256) k_router_w(const uint16_t* __restrict__ W
             const float s = warp_sum2(a[0][t], a[1][t]);
             if ((lane & 15) == 0) {
                 const int r = r0 + (lane >> 4);
-                if (r < RW_ROWS - 1) lg[t * (RW_ROWS - 1) + r] = x_bits(s);
+                if (r < RW_ROWS - 1) q4e_stcg_u32(lg + t * (RW_ROWS - 1) + r, x_bits(s));
                 else if (r == RW_ROWS - 1) gate[t * gstride] = s;
             }
         }

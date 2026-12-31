@@ -80,6 +80,9 @@ bool leap_dense(int T, const JointCall& j, const DenseNext& n, cudaStream_t st) 
     });
 }
 bool leap_route(int T, const JointCall& j, const RouteNext& n, cudaStream_t st) {
+#if defined(Q4E_V100) && Q4E_V100
+    if (!j.xout && (!j.mix5 || T > MIX5_T)) return false;
+#endif
     return with_rows(T, [&](auto t) {
         constexpr int TT = decltype(t)::value;
         const lk::NextRouteArgs a{n.W, n.q, (const __half*) n.d, n.gate, n.gstride, n.lg, n.sel, n.wsel, n.hsh};
@@ -119,7 +122,11 @@ bool leap_gdn_out(int T, const GdnCall& g, cudaStream_t st) {
         constexpr int TT = decltype(t)::value;
         auto run = [&](auto put) {
             constexpr bool PUT = decltype(put)::value;
+#if defined(Q4E_V100) && Q4E_V100
+            if constexpr (TT > 1 && TT <= lk::RC_T)
+#else
             if constexpr (PUT && TT > 1 && TT <= lk::RC_T)
+#endif
                 if (g.oc) {
                     lk::k_w_rec<TT><<<lk::GO_BLOCKS, lk::RC_W * 32, lk::REC_SM<TT>, st>>>(g.qkvz, g.cw, g.cst, g.csnap, g.S, g.dt_bias, g.ssm_a, g.nw, g.oc, g.eps, g.snap, g.psnap, g.xw, g.xn, g.q,
                                                                                           (const __half*) g.d, g.Y, g.ldy, g.xout, g.gr, 0u);

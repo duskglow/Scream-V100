@@ -888,6 +888,19 @@ __global__ void k_w_combine(float* __restrict__ res, const float* __restrict__ o
     const float s = block_sum(r * r);
     if (threadIdx.x == 0) sqp[t * 32 + blockIdx.x] = s;
 }
+// 1-card mode: add shard 0 and shard 1 partial sums directly in VRAM (bit-exact with card 0's mine + theirs) and combine into res
+__global__ void k_w_combine_1c(float* __restrict__ res, const float* __restrict__ p0, const float* __restrict__ p1,
+                               const float* __restrict__ li, float* __restrict__ sqp, const int* __restrict__ pT) {
+    const int t = blockIdx.y;
+    if (t >= pT[0]) return;
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    const int col = t * N + i % N;
+    const float out = __fadd_rn(p0[col], p1[col]);
+    const float r = res[t * D + i] + out * 2.f * sigm(li[t * (LR + HC) + LR + i / N]);
+    res[t * D + i] = r;
+    const float s = block_sum(r * r);
+    if (threadIdx.x == 0) sqp[t * 32 + blockIdx.x] = s;
+}
 __global__ void k_w_xn(const float* __restrict__ res, const float* __restrict__ w, const float* __restrict__ sqp, float* __restrict__ xn,
                        float* __restrict__ rs, float eps, const int* __restrict__ pT) {
     const int t = blockIdx.y;
@@ -2097,6 +2110,9 @@ __global__ void __launch_bounds__(256) k_w_attn2(const float* __restrict__ qkv, 
 // incomplete block's ("the tail"), else to every position (QSA is then dense). Raw and pooled keys are rounded to f16 as in
 // llama.cpp's f16 cache.
 constexpr int QSA_TOP = 512, QSA_PL = 4 * QSA_TOP + 4, IDX_D = 128, IDX_H = 4;
+// Kraw is only read for the incomplete 4-token block right before pos0 (at most 3 rows); a ring of 8192 (> max half-chunk 4096)
+// avoids races and saves ~5.5 GB of pinned host RAM across multi-slot contexts (bit-exact with full-length Kraw)
+constexpr int KRAW_RING = 8192, KRAW_MASK = KRAW_RING - 1;
 __device__ __forceinline__ float f16r(float v) { return __half2float(__float2half_rn(v)); }
 // the windows from this position on attend to QSA's selection (a token r with (r + 1) / 4 > QSA_TOP visible blocks); the graphs of
 // shorter windows leave the indexer's q and the selection out (only its keys are kept)
@@ -2165,14 +2181,14 @@ __global__ void __launch_bounds__(128) k_idx_prep(const float* __restrict__ iqr,
 __device__ __forceinline__ void idx_kp_token(const float* __restrict__ ik, int ld, const float* __restrict__ kn, int pos0, int t, float base, float eps,
                                              __half* __restrict__ Kraw, __half* __restrict__ Kpool, const int* rt) {
     const int pos = pos0 + t, i = threadIdx.x;
-    Kraw[(size_t) pos * IDX_D + i] = __float2half_rn(ik[(size_t) t * ld + i]);
+    Kraw[(size_t) (pos & KRAW_MASK) * IDX_D + i] = __float2half_rn(ik[(size_t) t * ld + i]);
     if ((pos & 3) != 3) return;
     const int b = pos >> 2;
     float kr[4];
 #pragma unroll
     for (int m = 0; m < 4; ++m) {
         const int p = 4 * b + m;
-        kr[m] = p >= pos0 ? f16r(ik[(size_t) (p - pos0) * ld + i]) : __half2float(Kraw[(size_t) p * IDX_D + i]);
+        kr[m] = p >= pos0 ? f16r(ik[(size_t) (p - pos0) * ld + i]) : __half2float(Kraw[(size_t) (p & KRAW_MASK) * IDX_D + i]);
     }
     const float v = (((kr[0] + kr[1]) + kr[2]) + kr[3]) * 0.25f;
     const float s = block_sum(v * v);
@@ -4887,6 +4903,13 @@ __global__ void k_fold_tok(const float* __restrict__ am, unsigned long long* pee
     }
     __syncwarp();
     if (t == 0) cnt[0] = k + 1;
+}
+// 1-card mode: compare both shards' argmax halves directly in VRAM
+__global__ void k_fold_tok_1c(const float* __restrict__ am0, const float* __restrict__ am1, int T, int* __restrict__ tok) {
+    const int t = threadIdx.x;
+    if (t >= T) return;
+    const float v0 = am0[2 * t], v1 = am1[2 * t];
+    tok[t] = v1 > v0 ? __float_as_int(am1[2 * t + 1]) : __float_as_int(am0[2 * t + 1]);
 }
 // a token row of the IQ4_NL table (page-locked host memory, mapped) to f32 as the host's iq4nl_row makes it; blocks T. MODE 1: the
 // Q6_K table of UD-Q5_K_XL (12 Dec) as the host's deq_k_row makes it: (d * sc) * (q - 32), the same two roundings. MODE 2: Q8_0 (UD 3.5)

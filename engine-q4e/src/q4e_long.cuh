@@ -211,7 +211,7 @@ __global__ void __launch_bounds__(LS_W * 32, 1) k_l_score(const float* iqk, floa
                 const int p = 4 * j + m;
                 const bool mine = p >= pos0;
                 const float* const pf = iqk + (size_t) (mine ? p - pos0 : 0) * 640 + 512 + lane;
-                const __half* const ph = L.Kraw + (size_t) p * 128 + lane;
+                const __half* const ph = L.Kraw + (size_t) (p & 8191) * 128 + lane;
 #pragma unroll
                 for (int i = 0; i < 4; ++i) k4[m][i] = mine ? f16r(pf[32 * i]) : __half2float(ph[32 * i]);
             }
@@ -229,7 +229,7 @@ __global__ void __launch_bounds__(LS_W * 32, 1) k_l_score(const float* iqk, floa
 #pragma unroll 1
             for (int t = 0; t < TT; ++t)
 #pragma unroll
-                for (int i = 0; i < 4; ++i) L.Kraw[(size_t) (pos0 + t) * 128 + 32 * i + lane] = __float2half_rn(iqk[(size_t) t * 640 + 512 + 32 * i + lane]);
+                for (int i = 0; i < 4; ++i) L.Kraw[(size_t) ((pos0 + t) & 8191) * 128 + 32 * i + lane] = __float2half_rn(iqk[(size_t) t * 640 + 512 + 32 * i + lane]);
     }
     Q4E_ST(2);
     __syncthreads();

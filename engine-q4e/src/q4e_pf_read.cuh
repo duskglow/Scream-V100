@@ -689,12 +689,12 @@ struct Chunk {
     // the tokens before QSA_LONG: causal over the cache and the chunk (k_pf_attn); from QSA_LONG on: the indexer's q, the block
     // scores, the selection (k_idx_sel's rules) and k_w_attn3 over the selected positions
     // select: the indexer's query, the block scores and the selection too (false: the other card makes them, attn_qsa gets them)
-    static void attn_pre(Bufs& b, const Layer& L, int T, int pos0, bool select = true) {
+    static void attn_pre(Bufs& b, const Layer& L, int T, int pos0, bool select = true, bool do_keys = true) {
         dense8(L.wqkv, 4608, N, 1, b.mixed_h, N, T, b.qkv, 4608, 0, 1.f, 0, nullptr, 0, b.st);
         if (L.kt.bt) k_kv_claim<<<1, 32, 0, b.st>>>(L.Kc, L.Vc, L.kt, b.dpos, b.dT);   // two tiers: the half's blocks get slots
         k_w_attn_prep<<<dim3(9, T), 256, 0, b.st>>>(b.qkv, L.q_norm, L.k_norm, L.Kc, L.Vc, b.dpos, ROPE_BASE, EPS, b.dT, L.kt);
         const bool qsa = L.idx_k.d != nullptr;
-        if (qsa) idx_keys(b, L, T, b.dpos);
+        if (qsa && do_keys) idx_keys(b, L, T, b.dpos);
         const int td = qsa ? Bufs::dense_tokens(T, pos0) : T;
         if (td > 0) k_pf_attn<<<cdiv(td, 4), 256, 0, b.st>>>(b.qkv, L.Kc, L.Vc, pos0, td, 1.f / 16.f, b.att, g_kid ? KvTier{} : L.kt);
         amark(b, "attn: qkv, keys");
@@ -838,8 +838,8 @@ struct Chunk {
         }
         dense8(L.wo, N, 2048, 1, b.att, 2048, T, b.part, N, 0, 1.f, 0, nullptr, 0, b.st);
     }
-    static void attn(Bufs& b, const Layer& L, int T, int pos0) {
-        attn_pre(b, L, T, pos0);
+    static void attn(Bufs& b, const Layer& L, int T, int pos0, bool select = true, bool do_keys = true) {
+        attn_pre(b, L, T, pos0, select, do_keys);
         Bufs* bs[1] = {&b};
         attn_qsa(bs, &T, &pos0, 1, L);
         attn_post(b, L, T, pos0);
@@ -969,7 +969,7 @@ struct Chunk {
     // the MTP layer's cache at positions pos0 + 1 .. pos0 + T from the pairs (memb[t]: the token at pos0 + 1 + t, res[t]: the
     // main model's last residual at pos0 + t): its input projection, its attention mixer, wqkv's k and v rows (this card's KV
     // head) into K / V, QSA's keys. Its attention, its MoE and its draft are left out: only the cache carries on
-    static void mtp_kv(Bufs& b, const Card& kc, int T) {
+    static void mtp_kv(Bufs& b, const Card& kc, int T, const Card* kc1 = nullptr) {
         const Layer& L = kc.mtp;
         k_pf_mtp_in<<<dim3(HC + 1, T), 256, 0, b.st>>>(b.memb, b.res, kc.enorm, kc.hnorm, b.mx, T, EPS);
         // the projection's input is [the next token | stream s's h]: the token's half is the same for the four streams, so its
@@ -990,14 +990,18 @@ struct Chunk {
         m.res = b.mres, m.sqp = b.msqp;
         m.xn = b.mxn, m.rs = b.mrs, m.lip = b.mlip, m.lo = b.mlo, m.qkv = b.mqkv, m.ik = b.mik;
         hc(m, L.hca_norm, L.hca_di, L.hca_up, T);
-        Mat kv = L.wqkv;   // rows 4096..4607: k | v
-        kv.q8 += (size_t) 4096 * N;
-        kv.q8d += (size_t) 4096 * (N / 32);
-        kv.nrows = 512;
-        dense8(kv, 512, N, 1, m.mixed_h, N, T, m.qkv + 4096, 4608, 0, 1.f, 0, nullptr, 0, m.st);
-        if (L.kt.bt) k_kv_claim<<<1, 32, 0, b.st>>>(L.Kc, L.Vc, L.kt, b.dposm, b.dT);
-        k_w_attn_prep<<<dim3(9, T), 256, 0, m.st>>>(m.qkv, L.q_norm, L.k_norm, L.Kc, L.Vc, b.dposm, ROPE_BASE, EPS, b.dT, L.kt);   // (q rows: unused)
-        if (L.idx_k.d) idx_keys(m, L, T, b.dposm);
+        auto kv_shard = [&](const Layer& SL, bool keys) {
+            Mat kv = SL.wqkv;   // rows 4096..4607: k | v
+            kv.q8 += (size_t) 4096 * N;
+            kv.q8d += (size_t) 4096 * (N / 32);
+            kv.nrows = 512;
+            dense8(kv, 512, N, 1, m.mixed_h, N, T, m.qkv + 4096, 4608, 0, 1.f, 0, nullptr, 0, m.st);
+            if (SL.kt.bt) k_kv_claim<<<1, 32, 0, b.st>>>(SL.Kc, SL.Vc, SL.kt, b.dposm, b.dT);
+            k_w_attn_prep<<<dim3(9, T), 256, 0, m.st>>>(m.qkv, SL.q_norm, SL.k_norm, SL.Kc, SL.Vc, b.dposm, ROPE_BASE, EPS, b.dT, SL.kt);   // (q rows: unused)
+            if (keys && SL.idx_k.d) idx_keys(m, SL, T, b.dposm);
+        };
+        kv_shard(L, true);
+        if (kc1) kv_shard(kc1->mtp, false);
     }
 };
 
@@ -1031,25 +1035,28 @@ struct Reader {
     std::vector<std::pair<std::string, cudaEvent_t>> marks;
     Reader(Engine& e, int tm, bool with_mtp) : en(e), TM(tm), mtp(with_mtp) {
         ReadPower::get().at_start();   // Q4E_READ_POWER: a limit left at W by an engine that was killed mid-read goes back
-        for (int c = 0; c < 2; ++c) {
+        const int nc = en.one_card ? 1 : 2;
+        for (int c = 0; c < nc; ++c) {
             CK(cudaSetDevice(en.k[c].dev));
             Bufs::alloc_card(b[c], 2, (TM + 1) / 2 + 4, en.k[c].st, mtp);
             for (int h = 0; h < 2; ++h) {
-                CK(cudaEventCreateWithFlags(&P[c][h], cudaEventDisableTiming));
-                CK(cudaEventCreateWithFlags(&X[c][h], cudaEventDisableTiming));
-                CK(cudaEventCreateWithFlags(&H[c][h], cudaEventDisableTiming));
-                CK(cudaEventCreateWithFlags(&M[c][h], cudaEventDisableTiming));
-                CK(cudaEventCreateWithFlags(&G[c][h], cudaEventDisableTiming));
-                if (c == h) CK(cudaEventCreateWithFlags(&SD[h], cudaEventDisableTiming));   // card h makes half h's selection
-                else {   // the other card copies it
-                    CK(cudaEventCreateWithFlags(&SC[h], cudaEventDisableTiming));
-                    CK(cudaEventCreateWithFlags(&SR[h], cudaEventDisableTiming));
+                if (!en.one_card) {
+                    CK(cudaEventCreateWithFlags(&P[c][h], cudaEventDisableTiming));
+                    CK(cudaEventCreateWithFlags(&X[c][h], cudaEventDisableTiming));
+                    CK(cudaEventCreateWithFlags(&H[c][h], cudaEventDisableTiming));
+                    CK(cudaEventCreateWithFlags(&M[c][h], cudaEventDisableTiming));
+                    CK(cudaEventCreateWithFlags(&G[c][h], cudaEventDisableTiming));
+                    if (c == h) CK(cudaEventCreateWithFlags(&SD[h], cudaEventDisableTiming));   // card h makes half h's selection
+                    else {   // the other card copies it
+                        CK(cudaEventCreateWithFlags(&SC[h], cudaEventDisableTiming));
+                        CK(cudaEventCreateWithFlags(&SR[h], cudaEventDisableTiming));
+                    }
                 }
                 CK(cudaEventCreateWithFlags(&cp[h][c], cudaEventDisableTiming));
                 CK(cudaEventCreateWithFlags(&fin[h][c], cudaEventDisableTiming));
             }
-            CK(cudaStreamCreateWithFlags(&xs[c], cudaStreamNonBlocking));
-            if (gdnside()) {
+            if (!en.one_card) CK(cudaStreamCreateWithFlags(&xs[c], cudaStreamNonBlocking));
+            if (!en.one_card && gdnside()) {
                 for (int h = 0; h < 2; ++h) {
                     CK(cudaEventCreateWithFlags(&GA[c][h], cudaEventDisableTiming));
                     CK(cudaEventCreateWithFlags(&GB[c][h], cudaEventDisableTiming));
@@ -1394,8 +1401,124 @@ struct Reader {
         }();
         return v;
     }
+    // 1-card mode: single Bufs pool b[0][h] on GPU 0; replicated work (PLE, HC, QSA indexer, router, grouping) runs once per half,
+    // sharded work runs for shard 0 (-> part) then shard 1 (-> recv), summed in VRAM with k_pf_add -> full (zero PCIe exchange).
+    void chunk_1c(const int* toks, int T, int pos0) {
+        const int s = nchunk++ & 1;
+        if (cp_on[s]) CK(cudaEventSynchronize(cp[s][0]));
+        kid = kid && pos0 + T + 1 <= en.kv_cache;
+        g_kid = kid;
+        en.ple_ask(toks, T, en.hist);
+        for (int t = 0; t < T; ++t) {
+            en.emb_row(toks[t], pos0 + t, h_emb[s] + (size_t) t * N);
+            en.ple_rows(toks[t], h_pemb[s] + (size_t) t * N);
+            en.hist.push_back(toks[t]);
+            if (mtp) en.emb_row(toks[t + 1], pos0 + t + 1, h_memb[s] + (size_t) t * N);
+        }
+        const int nh = T >= 128 ? 2 : 1;
+        hlen[0] = nh == 2 ? (T / 2 + 3) / 4 * 4 : T;
+        hlen[1] = T - hlen[0];
+        CK(cudaSetDevice(en.k[0].dev));
+        for (int h = 0, t0 = 0; h < nh; t0 += hlen[h], ++h) {
+            Bufs& bb = b[0][h];
+            bb.set_chunk(hlen[h], pos0 + t0, s);
+            CK(cudaMemcpyAsync(bb.emb, h_emb[s] + (size_t) t0 * N, (size_t) hlen[h] * N * 4, cudaMemcpyHostToDevice, bb.st));
+            CK(cudaMemcpyAsync(bb.pemb, h_pemb[s] + (size_t) t0 * N, (size_t) hlen[h] * N * 4, cudaMemcpyHostToDevice, bb.st));
+            k_w_init<<<dim3(D / 256, hlen[h]), 256, 0, bb.st>>>(bb.emb, bb.res, bb.sqp, bb.dT);
+        }
+        CK(cudaEventRecord(cp[s][0], en.k[0].st));
+        cp_on[s] = true;
+        mark("start");
+        auto combine_1c = [&](Bufs& bb, int Th, const float* norm) {
+            if (norm && cxn_on())
+                k_pf_cxn<<<dim3(HC, Th), 256, 0, bb.st>>>(bb.res, bb.full, bb.li, bb.sqp, norm, bb.xn, bb.rs, EPS);
+            else
+                k_w_combine<<<dim3(D / 256, Th), 256, 0, bb.st>>>(bb.res, bb.full, bb.li, bb.sqp, bb.dT);
+            mark("combine (waits)");
+        };
+        const bool joint = nh == 2 && en.kv_tier && kq_on() && pos0 + T >= joint_from();
+        for (int il = 0; il < NL; ++il) {
+            const Layer &L0 = en.k[0].L[il], &L1 = en.k[1].L[il];
+            const bool ja = joint && L0.attn;
+            const bool fx = il > 0 && !L0.ple && cxn_on();
+            if (ja) {
+                const int ps[2] = {pos0, pos0 + hlen[0]};
+                Bufs* bs[2] = {&b[0][0], &b[0][1]};
+                for (int h = 0; h < nh; ++h) {
+                    Bufs& bb = b[0][h];
+                    if (il > 0) combine_1c(bb, hlen[h], fx ? L0.hca_norm : nullptr);
+                    if (L0.ple) { Chunk::ple(bb, L0, hlen[h]); mark("ple"); }
+                    Chunk::hc(bb, L0.hca_norm, L0.hca_di, L0.hca_up, hlen[h], fx);
+                    mark("hc");
+                    Chunk::attn_pre(bb, L0, hlen[h], ps[h], true, true);
+                }
+                Chunk::attn_qsa(bs, hlen, ps, 2, L0, 0);
+                for (int h = 0; h < nh; ++h) Chunk::attn_post(b[0][h], L0, hlen[h], ps[h]);
+                for (int h = 0; h < nh; ++h) {
+                    Bufs bb1 = b[0][h]; bb1.part = bb1.recv;
+                    Chunk::attn_pre(bb1, L1, hlen[h], ps[h], false, false);
+                }
+                Chunk::attn_qsa(bs, hlen, ps, 2, L1, 0);
+                for (int h = 0; h < nh; ++h) {
+                    Bufs bb1 = b[0][h]; bb1.part = bb1.recv;
+                    Chunk::attn_post(bb1, L1, hlen[h], ps[h]);
+                    k_pf_add<<<128, 256, 0, bb1.st>>>(b[0][h].part, b[0][h].recv, b[0][h].full, 0, (size_t) hlen[h] * N);
+                }
+                mark("attention");
+            } else {
+                for (int h = 0, t0 = 0; h < nh; t0 += hlen[h], ++h) {
+                    Bufs& bb = b[0][h];
+                    Bufs bb1 = bb; bb1.part = bb.recv;
+                    if (il > 0) combine_1c(bb, hlen[h], fx ? L0.hca_norm : nullptr);
+                    if (L0.ple) { Chunk::ple(bb, L0, hlen[h]); mark("ple"); }
+                    Chunk::hc(bb, L0.hca_norm, L0.hca_di, L0.hca_up, hlen[h], fx);
+                    mark("hc");
+                    if (L0.attn) {
+                        Chunk::attn(bb, L0, hlen[h], pos0 + t0, true, true);
+                        Chunk::attn(bb1, L1, hlen[h], pos0 + t0, false, false);
+                    } else {
+                        Chunk::gdn(bb, L0, hlen[h]);
+                        Chunk::gdn(bb1, L1, hlen[h]);
+                    }
+                    k_pf_add<<<128, 256, 0, bb.st>>>(bb.part, bb.recv, bb.full, 0, (size_t) hlen[h] * N);
+                    mark(L0.attn ? "attention" : "gdn");
+                }
+            }
+            for (int h = 0; h < nh; ++h) {
+                Bufs& bb = b[0][h];
+                Bufs bb1 = bb; bb1.part = bb.recv;
+                combine_1c(bb, hlen[h], L0.hcf_norm);
+                Chunk::hc(bb, L0.hcf_norm, L0.hcf_di, L0.hcf_up, hlen[h], cxn_on());
+                mark("hc");
+                Chunk::route(bb, L0, hlen[h]);
+                Chunk::group(bb, hlen[h]);
+                mark("route + group");
+                Chunk::experts(bb, L0, hlen[h]);
+                Chunk::shared(bb, L0, hlen[h]);
+                k_pf_moe_sum<<<dim3(N / 256, hlen[h]), 256, 0, bb.st>>>(bb.ye, bb.ysh, bb.part);
+                Chunk::experts(bb1, L1, hlen[h]);
+                Chunk::shared(bb1, L1, hlen[h]);
+                k_pf_moe_sum<<<dim3(N / 256, hlen[h]), 256, 0, bb1.st>>>(bb1.ye, bb1.ysh, bb1.part);
+                mark("experts");
+                k_pf_add<<<128, 256, 0, bb.st>>>(bb.part, bb.recv, bb.full, 0, (size_t) hlen[h] * N);
+                mark("shared + sum");
+            }
+        }
+        for (int h = 0; h < nh; ++h) combine_1c(b[0][h], hlen[h], nullptr);
+        if (mtp) {
+            for (int h = 0, t0 = 0; h < nh; t0 += hlen[h], ++h) {
+                Bufs& bb = b[0][h];
+                CK(cudaMemcpyAsync(bb.memb, h_memb[s] + (size_t) t0 * N, (size_t) hlen[h] * N * 4, cudaMemcpyHostToDevice, bb.st));
+                Chunk::mtp_kv(bb, en.k[0], hlen[h], &en.k[1]);
+                mark("mtp cache");
+            }
+            CK(cudaEventRecord(cp[s][0], en.k[0].st));
+        }
+        CK(cudaEventRecord(fin[s][0], en.k[0].st));
+    }
     // tokens toks[0..T) at positions pos0.. (with mtp: toks[T] is the next token); its end recorded in fin[set]
     void chunk(const int* toks, int T, int pos0) {
+        if (en.one_card) { chunk_1c(toks, T, pos0); return; }
         const int s = nchunk++ & 1;
         if (cp_on[s])
             for (int c = 0; c < 2; ++c) CK(cudaEventSynchronize(cp[s][c]));
@@ -1641,7 +1764,8 @@ struct Reader {
             collect();
             i += T;
             if (prev >= 0) {
-                for (int c = 0; c < 2; ++c) CK(cudaEventSynchronize(fin[ps][c]));
+                const int nc = en.one_card ? 1 : 2;
+                for (int c = 0; c < nc; ++c) CK(cudaEventSynchronize(fin[ps][c]));
                 if (done && !done(prev)) {
                     en.sync();
                     return false;
@@ -1706,9 +1830,9 @@ inline Reader* make_reader(Engine& en, bool mtp, bool slots = false) {
     CK(cudaMemGetInfo(&f1, &t0));
     std::fprintf(stderr, "q4e: prompts of %d+ tokens in chunks of %d%s (%.2f GB a card, %.2f GB left)%s\n", en.pf_min + 1, tm,
                  cv ? "" : slots ? " (the slots take the memory)" : " (by the free memory)", (f0 - f1) / 1e9, f1 / 1e9, mtp ? ", the MTP layer's cache too" : "");
-    if (Reader::hcsplit())
+    if (!en.one_card && Reader::hcsplit())
         std::fprintf(stderr, "q4e: Q4E_PF_HCSPLIT=%d: the read's mixers over each card's own rows (after PLE layer %d)\n", Reader::hcsplit(), r->ple_last);
-    if (Reader::xhalf())
+    if (!en.one_card && Reader::xhalf())
         std::fprintf(stderr, Reader::hcsplit() ? "q4e: Q4E_PF_XHALF=%d: the read's exchanges of the own rows in f16\n"
                                                : "q4e: Q4E_PF_XHALF=%d has no effect without Q4E_PF_HCSPLIT\n", Reader::xhalf());
     return r;
