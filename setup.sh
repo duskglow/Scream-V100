@@ -346,6 +346,7 @@ fi
 # disk: what the missing model files and the MTP preparation still need
 need=0
 for f in "${NEEDED[@]}"; do
+  [ -n "${SIZE[$f]:-}" ] || continue
   have=$(stat -L -c %s "$MODELS/$f" 2>/dev/null || stat -L -c %s "$MODELS/$f.part" 2>/dev/null || echo 0)
   need=$((need + ${SIZE[$f]} - have))
 done
