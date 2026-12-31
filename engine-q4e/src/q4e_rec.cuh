@@ -379,7 +379,7 @@ __global__ void __launch_bounds__(RC_W * 32, 1) k_w_rec(const float* qkvz, const
         if (TT > 1) {   // the token before the last has come: a word of each piece of 64 columns; from here on the last one is looked for
             const unsigned* const f = (const unsigned*) (ob + (TT - 2) * N) + 64 * lane + 31;
 #pragma unroll 1
-            for (unsigned n = 0; !__all_sync(0xffffffffu, come(__ldcv(f))); ++n) {
+            for (unsigned n = 0; !__all_sync(0xffffffffu, come(q4e_ldcv_u32(f))); ++n) {
                 if (n == FLOW_TRIES) __trap();
                 m2_pause(100u);
             }

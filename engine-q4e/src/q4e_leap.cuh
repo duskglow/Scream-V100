@@ -34,7 +34,7 @@ struct LeapX {
 #pragma unroll
         for (int j = 0; j < NI; ++j) {
             if (FL) v[j] = make_float4(0.f, 0.f, 0.f, 0.f);
-            if (tid + j * NT < n) v[j] = FL ? __ldcv(p + j * NT) : __ldcg(p + j * NT);
+            if (tid + j * NT < n) v[j] = FL ? q4e_ldcv_f4(p + j * NT) : __ldcg(p + j * NT);
         }
     }
     __device__ __forceinline__ void wait(const float* x, int tid, int p0) {
@@ -267,7 +267,7 @@ __device__ __forceinline__ void leap_picks(unsigned* lt, int lane, int* sel, flo
             mid();
             unsigned u[8];
 #pragma unroll
-            for (int j = 0; j < 8; ++j) u[j] = __ldcv(lt + 32 * j);
+            for (int j = 0; j < 8; ++j) u[j] = q4e_ldcv_u32(lt + 32 * j);
 #pragma unroll
             for (int j = 0; j < 8; ++j) v[j] = x_take(lt + 32 * j, u[j]);
         } else {
@@ -542,7 +542,7 @@ __global__ void GS_BOUND k_w_gdn_out(const float* qkvz, const float* cw, float* 
             __syncwarp();
             if (w == 0)   // one warp looks out: a word of each head's block
 #pragma unroll 1
-                for (unsigned n = 0; !__all_sync(0xffffffffu, __ldcv((const unsigned*) now((TT - 1) * N + lane * 64 + 63)) != XNONE); ++n)
+                for (unsigned n = 0; !__all_sync(0xffffffffu, q4e_ldcv_u32((const unsigned*) now((TT - 1) * N + lane * 64 + 63)) != XNONE); ++n)
                     if (n == FLOW_TRIES) __trap();
             __syncthreads();
         }
@@ -649,13 +649,13 @@ __global__ void __launch_bounds__(512) k_moe_x(const uint8_t* G, const uint8_t* 
     moe_gu_run<TYG, true, false, ROLL>(ps, G, U, sel, x, hn, T, inv, cnt);
     moe_down_run<TYD, SH, true, false, FL ? 2 : 1, ROLL>(Dw, [&](int i) { return ps[i & 7]; }, wsel, hn, y, shq, shd, shh, gs, gstride, T, inv, cnt, [&](const float4* p) {
         if (FL) {
-            uint4 u = __ldcv((const uint4*) p);
+            uint4 u = q4e_ldcv_u4((const uint4*) p);
 #pragma unroll 1
             for (unsigned n = 0; !come(u); ++n) {
                 if (n == FLOW_TRIES) __trap();
                 const unsigned t0 = (unsigned) clock();
                 while ((unsigned) clock() - t0 < 100u) {}   // (the last rows of the others come the same way)
-                u = __ldcv((const uint4*) p);
+                u = q4e_ldcv_u4((const uint4*) p);
             }
             return as_f4(u);
         }
@@ -687,13 +687,13 @@ __global__ void __launch_bounds__(512) k_moe_m(const uint8_t* G, const uint8_t* 
     int nr;
     moe_gum_run<TYG>(xs, pk, G, U, sel, x, hn, T, n0, nb0, mf + 56, c0, nr);
     moe_down_run<TYD, SH, true, false, 3>(Dw, [&](int i) { return (int) pk[i]; }, wsel, hn, y, shq, shd, shh, gs, gstride, T, inv, cnt, [&](const float4* p) {
-        uint4 u = __ldcv((const uint4*) p);
+        uint4 u = q4e_ldcv_u4((const uint4*) p);
 #pragma unroll 1
         for (unsigned n = 0; !come(u); ++n) {
             if (n == FLOW_TRIES) __trap();
             const unsigned t0 = (unsigned) clock();
             while ((unsigned) clock() - t0 < 100u) {}
-            u = __ldcv((const uint4*) p);
+            u = q4e_ldcv_u4((const uint4*) p);
         }
         return as_f4(u);
     }, xs);

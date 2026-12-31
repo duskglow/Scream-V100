@@ -94,6 +94,7 @@ MODELS = {
 # UD-Q4_K_XL's files; another quant swaps them (12 Dec 2026)
 QWEN4_QUANTS = {
     "q4_k_xl": ("Qwen4-35B-A3B-UD-Q4_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q4_k_xl"),
+    "q4_k_m": ("Qwen4-35B-A3B-UD-Q4_K_M-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q4_k_m"),
     "q5_k_xl": ("Qwen4-35B-A3B-UD-Q5_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q5_k_xl"),
     "abliterated": ("Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q4_k_xl-abliterated"),
     "q3_k_xl": ("Qwen4-35B-A3B-UD-Q3_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q3_k_xl"),

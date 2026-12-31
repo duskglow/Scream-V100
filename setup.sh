@@ -104,6 +104,7 @@ QWEN4=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/400b9113d44de8df
 QWEN4_Q5=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q5_K_XL
 QWEN4_ABL=https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/4506910f25535c114bb2139213518677e6c1335e/UD-Q4_K_XL
 QWEN4_Q3=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q3_K_XL
+QWEN4_Q4M=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M
 IQ3_S=(Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf)
 Q4_K_XL=(Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf
          Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf)
@@ -114,6 +115,7 @@ QWEN4_FILES=(Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q4_K_
 QWEN4_Q5_FILES=(Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf)
 QWEN4_ABL_FILES=(Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf)
 QWEN4_Q3_FILES=(Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf)
+QWEN4_Q4M_FILES=(Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf)
 MMPROJ=mmproj-Qwen3.8-Flash-Next-BF16.gguf   # ISTA-DASLab's projector, also for UD-Q4_K_XL and Edge0 (ours runs it with all three)
 QWEN4_MMPROJ=mmproj-F16.gguf   # Unsloth's projector, from Qwen4-35B-A3B's repository (the revision of QWEN4)
 declare -A SIZE=([${IQ3_S[0]}]=54817524224 [${IQ3_S[1]}]=28800138432
@@ -145,7 +147,7 @@ declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb8
                 [$MMPROJ]=b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0
                 [$QWEN4_MMPROJ]=3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6)
 
-[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--model iq3_s|q4_k_xl|edge0|qwen4_35b] [--engine split|q4e] [--quant q4_k_xl|q5_k_xl|q3_k_xl|abliterated] [--models DIR] [--strata DIR] [--no-pictures] [--pictures-gpu] [--cpu-experts] [--route-prior X] [--ram 96|64|32] [--coder] [--fast] [--gpu A,B] [--p5000] [--v100] [--q4e-pf-dp4a 0|1|2] [--check]"
+[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--model iq3_s|q4_k_xl|edge0|qwen4_35b] [--engine split|q4e] [--quant q4_k_xl|q4_k_m|q5_k_xl|q3_k_xl|abliterated] [--models DIR] [--strata DIR] [--no-pictures] [--pictures-gpu] [--cpu-experts] [--route-prior X] [--ram 96|64|32] [--coder] [--fast] [--gpu A,B] [--p5000] [--v100] [--q4e-pf-dp4a 0|1|2] [--check]"
 DATA=$1
 shift
 MODEL=iq3_s ENGINE= QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=1 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU='' P5000=0 V100=0 Q4E_PF_DP4A=0
@@ -154,8 +156,8 @@ while [ $# -gt 0 ]; do
     --model) MODEL=${2:?--model iq3_s, q4_k_xl, edge0 or qwen4_35b}
              case "$MODEL" in iq3_s|q4_k_xl|edge0|qwen4_35b) ;; *) die "--model: iq3_s, q4_k_xl, edge0 or qwen4_35b" ;; esac; shift 2 ;;
     --engine) ENGINE=${2:?--engine split or q4e}; case "$ENGINE" in split|q4e) ;; *) die "--engine: split or q4e" ;; esac; shift 2 ;;
-    --quant) QUANT=${2:?--quant q4_k_xl, q5_k_xl, q3_k_xl or abliterated}
-             case "$QUANT" in q4_k_xl|q5_k_xl|q3_k_xl|abliterated) ;; *) die "--quant: q4_k_xl, q5_k_xl, q3_k_xl or abliterated" ;; esac; shift 2 ;;
+    --quant) QUANT=${2:?--quant q4_k_xl, q4_k_m, q5_k_xl, q3_k_xl or abliterated}
+             case "$QUANT" in q4_k_xl|q4_k_m|q5_k_xl|q3_k_xl|abliterated) ;; *) die "--quant: q4_k_xl, q4_k_m, q5_k_xl, q3_k_xl or abliterated" ;; esac; shift 2 ;;
     --models) MODELS=${2:?--models DIR}; shift 2 ;;
     --strata) STRATA=${2:?--strata DIR}; shift 2 ;;
     --no-pictures) PICTURES=0; shift ;;
@@ -232,6 +234,7 @@ for f in "${QWEN4_FILES[@]}"; do URL[$f]=$QWEN4/$f; done
 for f in "${QWEN4_Q5_FILES[@]}"; do URL[$f]=$QWEN4_Q5/$f; done
 for f in "${QWEN4_ABL_FILES[@]}"; do URL[$f]=$QWEN4_ABL/$f; done
 for f in "${QWEN4_Q3_FILES[@]}"; do URL[$f]=$QWEN4_Q3/$f; done
+for f in "${QWEN4_Q4M_FILES[@]}"; do URL[$f]=$QWEN4_Q4M/$f; done
 case $MODEL in
   iq3_s) NEEDED=("${IQ3_S[@]}") ;;
   q4_k_xl) NEEDED=("${Q4_K_XL[@]}") ;;
@@ -241,6 +244,7 @@ case $MODEL in
                q5_k_xl) NEEDED=("${QWEN4_Q5_FILES[@]}") ;;
                abliterated) NEEDED=("${QWEN4_ABL_FILES[@]}") ;;
                q3_k_xl) NEEDED=("${QWEN4_Q3_FILES[@]}") ;;
+               q4_k_m) NEEDED=("${QWEN4_Q4M_FILES[@]}") ;;
              esac ;;
 esac
 NEXTN=0   # the draft layer inside the model's GGUF (Qwen4-35B-A3B's blk.40), not prepared from Qwen's checkpoint
@@ -443,7 +447,22 @@ if [ "$MODEL" = qwen4_35b ] && [ "$CHECK" = 0 ] && { [ "$QUANT" = abliterated ] 
 fi
 for f in "${NEEDED[@]}"; do
   p=$MODELS/$f
-  if [ -f "$p" ] && [ "$(stat -L -c %s "$p")" = "${SIZE[$f]}" ] && verified "$f"; then
+  exp_sz=${SIZE[$f]:-}
+  if [ -z "$exp_sz" ]; then
+    if [ -f "$p" ]; then ok "$f"; continue; fi
+    if [ "$CHECK" = 1 ]; then todo "download $f"; continue; fi
+    mkdir -p "$(dirname "$p")"
+    part=$p.part
+    say "downloading $f from ${URL[$f]%/*}"
+    auth=()
+    [ -n "${HF_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $HF_TOKEN")
+    curl -L --fail --retry 5 --retry-delay 20 -C - ${auth[@]+"${auth[@]}"} -o "$part" \
+      "${URL[$f]}" || die "download of $f failed (run again to resume)"
+    mv "$part" "$p"
+    ok "$f"
+    continue
+  fi
+  if [ -f "$p" ] && [ "$(stat -L -c %s "$p")" = "$exp_sz" ] && verified "$f"; then
     ok "$f"
     continue
   fi

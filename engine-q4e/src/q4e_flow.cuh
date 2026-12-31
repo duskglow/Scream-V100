@@ -80,7 +80,7 @@ __device__ __forceinline__ void flow_run(float* res, const float* nw, float eps,
 #pragma unroll
         for (int j = 0; j < NI; ++j) {
             const int e = tid + j * NT, t = p0 + (e >> 9);
-            if (j >= j0 && e < NX && t < TT) th[j] = __ldcv((const uint4*) (xin + (size_t) t * N) + (e & 511));
+            if (j >= j0 && e < NX && t < TT) th[j] = q4e_ldcv_u4((const uint4*) (xin + (size_t) t * N) + (e & 511));
         }
     };
     auto ask = [&](int p0, bool r_, bool p_) {   // the residual's, this card's
@@ -132,7 +132,7 @@ __device__ __forceinline__ void flow_run(float* res, const float* nw, float eps,
     Q4E_ST(1);
     if (w == JW - 1)   // one warp looks out for the first of the other card's words, 32 of them far apart; the block asks for all of them when there is something to get
 #pragma unroll 1
-        for (unsigned n = 0; !__any_sync(0xffffffffu, come(__ldcv(xin + lane * (TT * (N / 32))))); ++n)
+        for (unsigned n = 0; !__any_sync(0xffffffffu, come(q4e_ldcv_u32(xin + lane * (TT * (N / 32))))); ++n)
             if (n == FLOW_TRIES) __trap();
     __syncthreads();   // the gates, the norm's weights
     Q4E_ST(2);
@@ -278,10 +278,10 @@ __device__ __forceinline__ void flow_run(float* res, const float* nw, float eps,
         for (int j = 0; j < NL; ++j) {
             const int e = tid + j * NT;
             u4[j] = make_uint4(0u, 0u, 0u, 0u);
-            if (e < NLO) u4[j] = __ldcv((const uint4*) lip + (e >> 8) * LH + (e & 255));
+            if (e < NLO) u4[j] = q4e_ldcv_u4((const uint4*) lip + (e >> 8) * LH + (e & 255));
         }
-        if (inj) ui = __ldcv((const uint4*) lip + (tid / HC) * LH + LR + tid % HC);
-        if (nrm) un = __ldcv(rsm + tid);
+        if (inj) ui = q4e_ldcv_u4((const uint4*) lip + (tid / HC) * LH + LR + tid % HC);
+        if (nrm) un = q4e_ldcv_u32(rsm + tid);
     };
     parts();
     float r1[TT], p1[TT], rn[TT], wc = 0.f;

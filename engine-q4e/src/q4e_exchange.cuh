@@ -23,12 +23,39 @@ __device__ __forceinline__ unsigned x_bits(float v) {
     const unsigned u = __float_as_uint(v);
     return u == XNIL ? 0x7FFFFFFFu : u;
 }
+__device__ __forceinline__ unsigned q4e_ldcv_u32(const unsigned* p) {
+#if defined(Q4E_V100) && Q4E_V100
+    unsigned v;
+    asm volatile("ld.volatile.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+#else
+    return __ldcv(p);
+#endif
+}
+__device__ __forceinline__ uint4 q4e_ldcv_u4(const uint4* p) {
+#if defined(Q4E_V100) && Q4E_V100
+    uint4 v;
+    asm volatile("ld.volatile.global.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p) : "memory");
+    return v;
+#else
+    return __ldcv(p);
+#endif
+}
+__device__ __forceinline__ float4 q4e_ldcv_f4(const float4* p) {
+#if defined(Q4E_V100) && Q4E_V100
+    float4 v;
+    asm volatile("ld.volatile.global.v4.f32 {%0, %1, %2, %3}, [%4];" : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p) : "memory");
+    return v;
+#else
+    return __ldcv(p);
+#endif
+}
 // the value of word p once it is there; u: what the first look gave. Leaves XNIL
 __device__ __forceinline__ float x_take(unsigned* p, unsigned u) {
 #pragma unroll 1
     for (unsigned n = 0; u == XNIL; ++n) {
         if (n == 1u << 27) __trap();   // half a minute and more: the other card is gone
-        u = __ldcv(p);
+        u = q4e_ldcv_u32(p);
     }
     *p = XNIL;
     return __uint_as_float(u);
@@ -63,7 +90,7 @@ __device__ __forceinline__ void xc_combine(int b, int t, const float* part, unsi
     const float inj = li[t * (LR + HC) + LR + (lane & 3)];
     unsigned m;
     if constexpr (OWN) {
-        m = __ldcv(own + at);
+        m = q4e_ldcv_u32(own + at);
     } else {
         m = x_bits(part[at]);
         peer[at] = m;
@@ -71,7 +98,7 @@ __device__ __forceinline__ void xc_combine(int b, int t, const float* part, unsi
     const float gl = sigm(inj);   // stream (lane & 3)'s gate, then all four
 #pragma unroll
     for (int s = 0; s < HC; ++s) g[s] = __shfl_sync(0xffffffffu, gl, s);
-    const unsigned w = __ldcv(in + at);
+    const unsigned w = q4e_ldcv_u32(in + at);
     float mine;
     if constexpr (OWN) mine = x_take(own + at, m);
     else mine = __uint_as_float(m);
@@ -443,7 +470,7 @@ __global__ void __launch_bounds__(256) k_router_w(const uint16_t* __restrict__ W
         if (pass) {
             unsigned u[8];
 #pragma unroll
-            for (int j = 0; j < 8; ++j) u[j] = __ldcv(lt + 32 * j);
+            for (int j = 0; j < 8; ++j) u[j] = q4e_ldcv_u32(lt + 32 * j);
 #pragma unroll
             for (int j = 0; j < 8; ++j) v[j] = x_take(lt + 32 * j, u[j]);
         } else {
