@@ -92,8 +92,13 @@ __device__ __forceinline__ void flow_run(float* res, const float* nw, float eps,
         }
     };
     if (own)
+#if defined(Q4E_V100) && Q4E_V100
 #pragma unroll
         for (int t = 0; t < TT; ++t) q4e_stcg_u32((unsigned*) mixed + t * N + ic, XNONE);
+#else
+#pragma unroll
+        for (int t = 0; t < TT; ++t) ((volatile unsigned*) mixed)[t * N + ic] = XNONE;
+#endif
     ask(0, true, true);
     unsigned uc[TT];   // mixed's words read back: they are XNONE in the L2 before this block sends anything to lip
     auto back = [&] {
