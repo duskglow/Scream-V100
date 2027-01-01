@@ -8,8 +8,9 @@
 and since 8 Dec 2026 the engine `setup.sh` sets up for it. It serves **one conversation at a time, or several at once**: up
 to four decode together in one window, each with its own drafts (the model's MTP layer and prompt lookup), and every answer
 is the one that conversation gets alone, bit for bit. Since 30 Dec 2026 it writes with the kernels of **Junk GPU Lab's
-[404 Engine](https://github.com/junkgpulab/404-engine)**, themselves made from this engine: 250 tok/s for a fresh answer and 312 for new
-code at 125 W a card, where it wrote 151 and 175 ([more, and our thanks](#the-writing-kernels-of-404-engine-30-dec-2026)). As a test
+[404 Engine](https://github.com/junkgpulab/404-engine)**, themselves made from this engine ([more, and our thanks](#the-writing-kernels-of-404-engine-30-dec-2026)),
+and since 1 Jan 2027 with a few of ours beside them: 244 tok/s for a fresh answer, 324 for new code and 420 / 426 for a file edited, at 125 W a
+card; it reads a 39k prompt at 2,173 ([what is new](#faster-again-reading-and-writing-1-jan-2027)). As a test
 build it also runs on two Quadro P5000 16 GB ([below](#two-quadro-p5000-16-gb)) and two Tesla V100 32 GB ([below](#two-tesla-v100-32-gb)).
 
 q4e is our own engine, and it runs on **[Strata](https://github.com/Niko1221/Strata)'s server** (v0.2.9, taught Qwen4 by
@@ -18,13 +19,113 @@ q4e is our own engine, and it runs on **[Strata](https://github.com/Niko1221/Str
 
 **Which config?** `setup.sh` writes both ([One chat or four](#one-chat-or-four)):
 
-- `profile-one.json`: one conversation at a time (others wait their turn). It reads 8 % faster.
+- `profile-one.json`: one conversation at a time (others wait their turn). It reads 7 % faster.
 - `profile.json`: up to four at once, for a chat app and a coding agent together, a few users or a few agents.
 
 `strata-split-2`'s build for Qwen4-35B-A3B stays in this repository ([docs/QWEN4-35B.md](QWEN4-35B.md),
 `setup.sh --engine split`).
 
-![Qwen4-35B-A3B on two Tesla P100, on q4e with the writing kernels of Junk GPU Lab's 404 Engine: 250 tok/s for a fresh answer, 312 for new code, 357 and 360 on code edits, 274 in all for four chats at once, 2,067 reading a 36k prompt at 125 W a card (2,406 with the opt-in 185 W while reading), 768k of context](q4e-1230.jpg)
+![Qwen4-35B-A3B on two Tesla P100, on q4e with the writing kernels of Junk GPU Lab's 404 Engine: 244 tok/s for a fresh answer, 324 for new code, 420 and 426 on code edits, 331 in all for four chats at once, 2,173 reading a 39k prompt at 125 W a card (2,619 with the opt-in 185 W while reading), 768k of context](q4e-0101.jpg)
+
+## Faster again: reading and writing (1 Jan 2027)
+
+The same answers, sooner. The read makes the same sums in other shapes, and the windows that write have a few kernels of our own beside
+[404 Engine's](#the-writing-kernels-of-404-engine-30-dec-2026). Through Strata's server with the configs `setup.sh` writes, pictures on, 125 W a
+card, temperature 0 unless it says otherwise, tok/s. "Before" are 30 December's numbers for the same prompts:
+
+| One conversation | before | **one-chat config** | **four-chat config** |
+|---|---:|---:|---:|
+| Code edits (Py / Md) | 356 / 360 | **420 / 426** | **422 / 428** |
+| New programs (3 of 1,500 tokens) | 312 | **324** | |
+| Fresh answers (12 of 300 tokens) | 250 ² | **244** | **244** |
+| Sampled replies, temperature 0.7 (prose / a small class / a new program) | 209 / 271 / 291 | **216 / 294 / 307** | |
+| Writing right after a 38.8k read | 213 / 209 ¹ | **232** | **221** |
+| Reading 38.8k tokens | 2,032 / 1,912 ¹ | **2,173** | **2,036** |
+
+¹ With the one-chat / the four-chat config.<br>
+² Nothing is slower: a window takes 9.0 ms as before. Since 31 December the last few tokens of a prompt are read by a window ([why](#a-prompt-that-goes-back-31-dec-2026)),
+which changes the last digits of the logits, so 9 of these 12 greedy replies go on in other words than on 30 December, with fewer drafts accepted.
+
+Beside the build of 31 December, with the very same replies (our own profile, three slots at 768k): fresh answers 246 → 247 tok/s, new programs 313 → **326**, files edited
+360 → **424**, sampled replies 255 → **268**.
+
+| Several at once, all together | before | **four-chat config** |
+|---|---:|---:|
+| 2 / 4 fresh answers | 243 / 274 | **285 / 331** |
+| 2 / 4 code edits | 326 / 333 | **363 / 371** |
+
+404 Engine's own measure, the middle of its 80 HumanEval tasks, went from 363 to **402 tok/s** at 125 W (our own profile, the same replies).
+
+An agent's or a chat's short steps gain most. Seconds until a prompt is read, the engine alone with one chat, 125 W, before (31 December) and now:
+
+| A new prompt of | 33 | 130 | 700 | 2,047 | 3,999 | 12,289 | 36,391 | 137,446 tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| before | 0.11 | 0.23 | 0.46 | 1.08 | 1.96 | 5.90 | 17.71 | 69.15 |
+| **now** | **0.08** | **0.13** | **0.39** | **0.98** | **1.81** | **5.42** | **16.28** | **63.78** |
+
+| New tokens behind 20,480 | 18 | 50 | 100 | 200 | 500 | 1,000 | 2,000 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| before | 0.115 | 0.132 | 0.161 | 0.251 | 0.390 | 0.618 | 1.088 |
+| **now** | **0.055** | **0.077** | **0.108** | **0.177** | **0.319** | **0.547** | **0.996** |
+
+With the opt-in `Q4E_READ_POWER=185` our own profile reads 36.8k tokens at **2,619 tok/s** (2,346 before).
+
+**What the read does differently.** At 125 W the power limit sets the pace of a long read, so it gets faster by leaving work out, not by filling the
+cards better. `Q4E_PF_RD` is a mask of these parts; all of them are on, `0` is the read from before, and every one keeps the bits:
+
+- **Every row's work once** (16). Both cards used to make many of the same rows: the mixers of short chunks and of the layers before PLE's, the router,
+  the indexer's keys. Now each card makes its own rows of a chunk and sends the other only what it needs, three quarters of the bytes there were.
+- **The experts in one pass** (32) for a chunk of up to half the full size, where each half had a pass of its own: an expert's weights are decoded once.
+- **The recurrence on 16 SMs** (1). It goes token by token, a chain of sums that cannot fill a card, but it sat on every SM and kept the big
+  products waiting for two thirds of its time. Packed together it leaves them the other 40.
+- **Its convolution reads every input once** (2).
+- **Small tiles for few tokens** (4). A tile for 64 tokens costs the same with 20 in it.
+- **A short piece's attention fetches only what is missing** (8). It takes the rows that the card still holds and brings the others from host memory;
+  before, every row ahead of it was copied, 1 KB a position, card and layer.
+
+`build.sh` also runs `engine-mg/tools/sassperm.py` behind `sassfix.py`: it exchanges the numbers of whole registers in the read's product for the bank
+conflicts that are left (`Q4E_SASSPERM=0`: without).
+
+**What the writing does differently.** These are settings of the config:
+
+- **`--lookup 4`** instead of 7. A stretch copied from the conversation is checked in windows of 5 rows, the longest that run on the joined kernels; with 6 to 8 rows
+  the slower ones had to do it. Code edits went from 360 to 414 tok/s by this alone.
+- **`Q4E_DRAFT_DYN=64`**: the draft layer can offer only the words of its list, 49k of 248k. Now the newest words of the conversation that are not among them join it, 64 a card,
+  such as the names in your code. The switch came with 404 Engine's kernels, [Basalt](https://github.com/jesdga95/basalt) has the same idea. New code +2.8 %.
+- **`a3f`, `lidx`, `lline`** in `Q4E_ON`, for conversations past 2,051 tokens: the sparse attention with two tiles in a block and four heads a thread, the index
+  (keys, scores, selection) in three launches with the selection from a histogram, and those launches in line with the others instead of on a side stream, whose
+  fork and join cost ~13 µs in each of ten layers. Together about 5 %.
+- **`qtop`**, for sampled replies without penalties: the output matrix's kernel keeps the words that can be among a row's `top_k`, the host picks from
+  them and proves that no word left out could have changed the pick. When it cannot, in 3 of 10,130 picks, it reads the whole row as before. Up to 4 %.
+- **`gidle`**: launches that have nothing to do in a window are switched off in the CUDA graph, 0.2 µs instead of 1.2 each.
+- **Several chats at once.** `mleap` and `mnoise` let windows with rows of several conversations use more of the joined kernels and give every row its own conversation's
+  noise. `Q4E_BATCH_RATE=1` with `Q4E_BATCH_CHAIN_MS=0.7` plans a window with prices measured on today's kernels (the old ones left the draft layer out of most
+  windows with three chats), and a row whose draft falls out goes to another chat.
+
+**The same answers** as the build of 31 December. 13 prompts of 33 to 137,446 tokens, each with the 64 tokens after it: the last logits and every token bit for bit, with direct
+copies between the cards and through host memory. Of the replies above and the 80 HumanEval tasks every one is the same to the last character, sampled ones with a
+`seed` too, and the one-chat config, the four-chat config and the one without direct copies give the same texts. Every pick of `qtop` made again from the whole row (`Q4E_PICK_CHECK=1`) is the same word, and every chat beside others gets the text it gets alone.
+
+**Who gets it.** The read needs only a new build: on the P100 it is on by itself for UD-Q4_K_XL, Unsloth's or the abliterated one. For the writing the config needs the new settings. Run
+`setup.sh` again after deleting `profile.json` and `profile-one.json`, or change these lines in them:
+
+```json
+"--lookup", "4",
+"Q4E_ON": "qhead,rec,att1,joint,gdns,leap,leapflow@1-5,mix5,moez,solo,ehw,khead,dhead,kdense,kple,i2f@2-8,routerw,ehtwo,couple,gidle,a3f,lidx,lline,qtop,mleap,mnoise",
+"Q4E_DRAFT_DYN": "64",
+"Q4E_BATCH_RATE": "1",
+"Q4E_BATCH_CHAIN_MS": "0.7",
+```
+
+(the last two in the four-chat config only). Other cards, UD-Q3_K_XL and UD-Q5_K_XL keep the read and the settings they had, because we have checked the new ones
+only here; `Q4E_PF_RD=63` turns the read on for the other weights on a P100. An old config keeps working and writes as before.
+
+**What did not pay.** Off, for whoever wants to try: `Q4E_LOOKUP_LONG=64` (longer matches when a text is copied), `Q4E_LOOKUP_AGREE=1` (a short match only
+where the draft layer agrees with its first word), `Q4E_GUESS_CUT=1` (the cards' guess of a sampled word keeps to `top_p`). Not kept: PLE's products beside layer 0,
+cuBLAS for the dense products, f16 sums over the link, chunks of 8,192 tokens, one selection for four tokens.
+
+🙏 Thanks to **Junk GPU Lab**, on whose kernels this builds, and to Jesús Gulfo's **[Basalt](https://github.com/jesdga95/basalt)** and its
+[ROCm port](https://github.com/dardeaw/basalt-rocm) by dardeaw (both MIT), where we found the idea of the bound behind `qtop` and of the longer and the agreeing matches ([NOTICE.md](../NOTICE.md)).
 
 ## The writing kernels of 404 Engine (30 Dec 2026)
 
@@ -63,7 +164,7 @@ Through Strata's server with the two configs `setup.sh` writes, pictures on, 125
 | New programs (3 of 1,500 tokens) | 175 | **312** | |
 | Code edits (Py / Md) | 294 / 311 | **356 / 360** | **357 / 360** |
 | Writing right after a 38.8k read | 135 | **213** | **209** |
-| Sampled replies, temperature 0.7 (prose / code / an edit) | 122 / 153 / 132 ¹ | **209 / 271 / 291** | |
+| Sampled replies, temperature 0.7 (prose / a small class / a new program) | 122 / 153 / 132 ¹ | **209 / 271 / 291** | |
 | Reading 38.8k tokens | 2,013 | 2,032 | 1,912 |
 
 ¹ With three slots.
@@ -74,7 +175,7 @@ Through Strata's server with the two configs `setup.sh` writes, pictures on, 125
 | 2 / 4 code edits | 249 / 285 | **326 / 333** |
 
 Two chats at once write about as much together as one writes alone: a window that holds rows of several chats still runs the older
-kernels for the recurrence, the attention, PLE and the draft layer's head.
+kernels for the recurrence, the attention, PLE and the draft layer's head (since [1 Jan](#faster-again-reading-and-writing-1-jan-2027) for fewer of them).
 
 | Replies after a conversation of | before | **one chat** | **three slots** (53,248 + 8,192) |
 |---|---:|---:|---:|
@@ -92,16 +193,16 @@ kernels for the recurrence, the attention, PLE and the draft layer's head.
   give 398-403), new code 338 (341-380), prose 267 (234-268), edits 380 / 384 (391-394). At 125 W the same 80 tasks run at 365.
 - **Only for two P100 with UD-Q4_K_XL**, Unsloth's or the abliterated one: that is what we could check. `setup.sh` keeps the settings
   from before, 2 drafts and none of the new switches, for every other card and for UD-Q3_K_XL and UD-Q5_K_XL.
-- **An older config stays as it was.** One that `setup.sh` wrote before today has none of the switches and runs the kernels it ran. Run
-  `setup.sh` again for the new ones, or copy from `profile/qwen4-35b-q4e-768k.template.json` (one chat: `...-one.template.json`) the three
-  switches, `--spec 7`, `--lookup 7` and `Q4E_KV_KEEP_TIER_MIB`.
-- **Back to the kernels from before:** take `Q4E_ON`, `Q4E_COUPLE` and `Q4E_DRAFT_RATE` out of the config's `env` and write
+- **An older config stays as it was.** One that `setup.sh` wrote before 30 Dec has none of the switches and runs the kernels it ran. Run
+  `setup.sh` again for the new ones, or copy from `profile/qwen4-35b-q4e-768k.template.json` (one chat: `...-one.template.json`) the `Q4E_ON`,
+  `Q4E_COUPLE`, `Q4E_DRAFT_*` and `Q4E_BATCH_*` switches, `--spec`, `--lookup` and `Q4E_KV_KEEP_TIER_MIB`.
+- **Back to the kernels from before:** take `Q4E_ON`, `Q4E_COUPLE`, `Q4E_DRAFT_RATE`, `Q4E_DRAFT_DYN` and the two `Q4E_BATCH_*` out of the config's `env` and write
   `"--spec", "2", "--lookup", "15"` in its `args`.
 
 ## Numbers (8 Dec 2026, 125 W a card)
 
-**Since then** the read has become faster, 36k tokens at **2,067 tok/s** with one chat and 1,917 with the four-chat config
-([23 Dec](#a-faster-product-for-reading-23-dec-2026)), and the writing much faster
+**Since then** the read has become faster, 36k tokens at 2,067 tok/s with one chat ([23 Dec](#a-faster-product-for-reading-23-dec-2026)) and 39k at
+**2,173** ([1 Jan](#faster-again-reading-and-writing-1-jan-2027)), and the writing much faster
 ([30 Dec](#the-writing-kernels-of-404-engine-30-dec-2026)). The tables here are 8 December's, q4e and `strata-split-2` side by side.
 
 Through Strata's server, the 768k configs `setup.sh` writes, temperature 0, started under `numactl --interleave=all` (see
@@ -357,7 +458,7 @@ bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-one.json   # or one
 - `--models /data/qwen4-35b/models` shares the model files with a `strata-split-2` setup.
 - `setup.sh` writes `profile.json` from `profile/qwen4-35b-q4e-768k.template.json` (and `profile-one.json`,
   below): 786,432 positions, `--batch 4` with extra slots of 32,768, 8,192 and 8,192 positions (since 10 Dec 2026; 8,192
-  each before), the MTP drafter (`--mtp nextn`, its layer is in the GGUF) and prompt lookup, up to 7 drafts each since 30 Dec 2026.
+  each before), the MTP drafter (`--mtp nextn`, its layer is in the GGUF) and prompt lookup, up to 7 drafts a window from the layer (since 30 Dec 2026) and 4 from the text (since 1 Jan 2027).
 - For larger extra slots, give up some of slot 0's cache on the cards: `Q4E_SLOT_CTX` (one size, or a list from slot 1 on;
   the engine says at load how many slots fit, and drops the last ones if they do not). With `Q4E_SLOT_TIER=auto` a slot that
   does not fit beside slot 0's least cache is host-tiered instead: 393,216-position slots load both slots in host K/V
@@ -370,15 +471,15 @@ bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-one.json   # or one
 `setup.sh --model qwen4_35b` writes two configs. `profile.json` serves four conversations at once; `profile-one.json`
 (`profile/qwen4-35b-q4e-768k-one.template.json`, `fill_profile.py --one-chat`) serves one at a time (others wait their turn):
 no extra slots, and the memory they took goes to the read's buffers, so prompts are read in chunks of 4,096 instead of 2,048
-(`Q4E_PF_CHUNK=4096`, `Q4E_KV_KEEP_TIER_MIB=1500`: a cache of ~85k positions on the cards, 0.34 GB free when serving). For one chat that
+(`Q4E_PF_CHUNK=4096`, `Q4E_KV_KEEP_TIER_MIB=1500`: a cache of ~145k positions on the cards, 85k until the afternoon of 1 Jan 2027; 0.33 GB free when serving). For one chat that
 is a long conversation it also writes a little faster ([the depth table](#the-writing-kernels-of-404-engine-30-dec-2026)).
 
 ```bash
 bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-one.json
 ```
 
-On 30 Dec the two configs write the same (250 / 251 tok/s fresh, 357 / 360 on edits, 213 / 209 right after a 38.8k read) and read 38.8k
-tokens at 2,032 and 1,912.
+On 1 Jan 2027 the two configs write 244 / 244 tok/s fresh, 232 / 221 right after a 38.8k read, and read those 38.8k tokens at 2,173 and 2,036
+([all numbers](#faster-again-reading-and-writing-1-jan-2027)).
 
 Measured served (8 Dec, 125 W, two runs each, tok/s): reading 36k **1,888 / 1,889** against 1,776 / 1,772 with four slots
 (+6 %); fresh writing 155.7 / 155.7 against 155.7 / 155.7, edits 300.0 / 312.2 and 299.5 / 312.0 against 300.2 / 312.5 and
@@ -661,9 +762,10 @@ bash run.sh DATA
 | Variable | Default (profile) | What |
 |---|---|---|
 | `--batch N` | 4 | conversations at once (1: one at a time) |
-| `--spec N`, `--lookup N` | 7, 7 (before 30 Dec: 2, 15) | the most drafts a window from the MTP layer and from the conversation's own text. 404 Engine's kernels are made for windows of up to 8 rows |
-| `Q4E_ON=name,name@a-b` | [the list](#the-writing-kernels-of-404-engine-30-dec-2026) | turns kernels on, `@a-b` for windows of a to b rows only. The configs name 404 Engine's writing kernels here; without the variable the engine runs its own from before |
+| `--spec N`, `--lookup N` | 7, 4 (before 1 Jan 2027: 7, 7; before 30 Dec: 2, 15) | the most drafts a window from the MTP layer and from the conversation's own text. 404 Engine's kernels are made for windows of up to 8 rows, the joined ones for up to 5 |
+| `Q4E_ON=name,name@a-b` | [the list](#the-writing-kernels-of-404-engine-30-dec-2026), since 1 Jan with [seven of ours](#faster-again-reading-and-writing-1-jan-2027) | turns kernels on, `@a-b` for windows of a to b rows only. The configs name 404 Engine's writing kernels here; without the variable the engine runs its own from before |
 | `Q4E_DRAFT_RATE` | 0 (1) | (30 Dec, 404 Engine) 1: one chat takes as many drafts as pay by tokens a millisecond, up to `--spec`; `Q4E_DRAFT_MIN_P` is not used then |
+| `Q4E_DRAFT_DYN` | 0 (64) | (404 Engine; in the configs since 1 Jan) so many rows a card of the draft layer's list hold the conversation's newest words that the draft vocabulary lacks |
 | `Q4E_COUPLE` | 0 (1) | (30 Dec, 404 Engine; with `couple` in `Q4E_ON`) 1: a sampled reply draws with a noise that the draft layer knows too, so more drafts stand. The distribution is the same, a `seed`'s reply is another one than with 0 |
 | `--conversation-cache-mib M` | unset (4000 a card) | q4e's conversation cache is the park pool: M above 0 sets its budget a card (the templates pass 0, "leave it alone"; `Q4E_PARK_MIB=0` is how parking is turned off). `Q4E_PARK_MIB` wins when both are set, said once; the INFO line prints the budget in force |
 | `Q4E_SLOT_CTX` | 16384 (32768,8192) | positions of each extra slot: one size for all, or a list from slot 1 on (the last for the rest), each a multiple of 256 |
@@ -693,7 +795,16 @@ bash run.sh DATA
 | `Q4E_DFLASH2` | none | a DFlash 2 drafter's Q8_0 GGUF beside the MTP layer (P100 build; [below](#sampled-replies-and-a-smaller-reader-22-dec-2026)): not recommended for this engine as it is |
 | `Q4E_BATCH_DRAFTS` | 1 | 0: one token a conversation a window, no drafts |
 | `Q4E_EXTRA_GGUF` | none | one more GGUF, for the tensors the model lacks (ggml-org's MTP layer, above) |
-| `Q4E_BATCH_CHAIN_MS` | 1.5 | the plan's price of an MTP chain step |
+| `Q4E_BATCH_RATE` | 0 (four chats: 1) | (1 Jan) 1: a window of several conversations is planned with the prices of the kernels of 30 Dec and 1 Jan, and a row whose draft falls out goes to another conversation |
+| `Q4E_BATCH_CHAIN_MS` | 1.5 (four chats: 0.7) | the plan's price of an MTP chain step |
+| `Q4E_LOOKUP_LONG`, `Q4E_LOOKUP_AGREE`, `Q4E_GUESS_CUT` | off | (1 Jan) three ideas that [did not pay](#faster-again-reading-and-writing-1-jan-2027) |
+| `Q4E_LOOKUP_SAM` | 1 | (1 Jan, SetEveToZero's [#154](https://github.com/Megla123/Scream-P100/pull/154)) a long reply looks for its words in the whole conversation, through a suffix automaton (host RAM: ~0.1 MB a thousand tokens). It is built once that pays: after about 280 windows in a new conversation, after 8 to 93 in one of 66,000 to 768,000 tokens, where it finds more than the scan, and after a few in one that has only grown. 0: always a scan of the last 65,536 tokens |
+| `Q4E_LOOKUP_SAM_HORIZON` | 0 (no limit) | with it: so many tokens back at most |
+| `Q4E_PLE_HOST` | 1 | (1 Jan, SetEveToZero's [#153](https://github.com/Megla123/Scream-P100/pull/153)) the token table's and the n-gram table's rows with SSE2, and from 16 tokens at once on several threads: 4,096 tokens in 8.5 ms instead of 52 on two Xeon Bronze 3106. The same bits. 0: as before |
+| `Q4E_PLE_THREADS` | 8, or the machine's if fewer | with it: how many threads |
+| `Q4E_COMPACT_SNAPS` | 1 | (1 Jan, SetEveToZero's [#151](https://github.com/Megla123/Scream-P100/pull/151)) with one conversation the recurrence's second state takes only what its log needs: 415 MiB a card for more K/V. 0: the full size |
+| `Q4E_ROUTER_BF16` | 1 | (1 Jan, SetEveToZero's [#152](https://github.com/Megla123/Scream-P100/pull/152)) the routers only in BF16 where that is exact: 82 MiB a card, the same bits. 0: in F32, too |
+| `Q4E_PICK_CHECK` | 0 | (1 Jan, a test) 1: every sampled pick from `qtop`'s lists is made again from the whole row; a difference ends the engine |
 | `Q4E_BATCH_PROF` | 0 | 1: each window of several conversations, its plan and ms, on stderr |
 | `Q4E_CTX` | `--max-context` | positions of K/V (a multiple of 256) |
 | `Q4E_KV_KEEP_MIB` | 1500 | card memory left beside K/V when every position fits on the cards |
@@ -702,6 +813,7 @@ bash run.sh DATA
 | `Q4E_CKP_LOAD=0` | at load | the recurrent states' checkpoint (~33 MB a card) taken at the first prompt read's end, as before 13 Dec (issue #56: on a card the K/V and the slots had filled, that allocation failed) |
 | `Q4E_MEMLOG=1` | off | the cards' free memory after a prompt read and after its checkpoint, on stderr |
 | `CUDA_MODULE_LOADING` | `EAGER` | q4e sets `EAGER` unless the environment says otherwise: every kernel's code (~40 MB a card) is on the cards before the K/V cache takes what is left, not loaded during the first prompt read |
+| `Q4E_ASK_POINT` | 1 | (1 Jan 2027) 0: no point where the prompt's last question begins ([below](#a-prompt-that-goes-back-31-dec-2026)) |
 | `Q4E_CKP_EVERY` | 4096 (65536 without the pool; before 31 Dec always) | positions between the places of a chunked read that a later prompt can go back to; with the pool of parked conversations they lie farther apart the farther they are from the prompt's end ([below](#a-prompt-that-goes-back-31-dec-2026)). 0: none |
 | `Q4E_PF_CHUNK` | by free memory | the read's chunk (4096 / 3072 / 2048; 2048 with `--batch` above 1) |
 | `Q4E_V100_TC` | 1 (V100 build only) | 1: the `sm_70` build's chunked prompt reader uses Volta `HMMA.884` Tensor Core GEMMs (FP32 accumulation) and a WMMA QSA indexer (`engine-q4e/src/q4e_v100.cuh`); 0: falls back to the P100 FP16 prompt kernels. Only the `--v100` build has it |
@@ -725,6 +837,8 @@ profile written by hand has to name them itself (`Q4E_PF_HCSPLIT` alone is 9 % o
 | `Q4E_SELR=2` | 0 (off) | 2 | QSA's one-block selection reads a token's scores once (`1`); `2` also selects in three radix passes of 12, 12 and 8 bits into one histogram (`k_idx_selq`: 40 → 23 µs a layer at 36k) |
 | `Q4E_PF_QSA2=1` | 0 (`k_pf_qsap`) | 1 | (16 Dec) the read's QSA attention as `k_pf_qsa2`: 64 threads a block, q in registers, whole K / V rows through shared memory as f32, the parts of `k_pf_qsa` bit for bit (P100 at ~36k: 4.78 µs a token against `k_pf_qsap`'s 7.10; the 36k read −2.0 %, 137k −1.7 %) |
 | `Q4E_PF_G3=0` | 7 (on) | – | (23 Dec, P100 only) the read's products as before, through `k_gemm`. Bits: 1 the dense Q8_0 matrices, 2 the mixers' up, 4 the experts through `k_gemm3`. Its last bits differ from `k_gemm`'s, the quality does not ([below](#a-faster-product-for-reading-23-dec-2026)) |
+| `Q4E_PF_RD=0` | 63 (all on) with UD-Q4_K_XL's expert types, else 0 | – | (1 Jan 2027, P100 only) the read as before, a mask of [its six parts](#faster-again-reading-and-writing-1-jan-2027): 1 the recurrence on 16 SMs, 2 its convolution, 4 small tiles for few tokens, 8 only the missing rows for a short piece, 16 every row's work once, 32 the experts in one pass |
+| `Q4E_PF_OWN=60` | 50 | – | (1 Jan 2027) card 0's share, in percent (10 to 90), of the rows that the two cards divide, for cards that do not run at one speed |
 | `Q4E_PF_CHUNK=4096` | 4096 / 3072 / 2048 by the free memory, 2048 with extra slots | one-chat config only | the read's chunk. Since 22 Dec a reader of 4096 takes less memory than one of 2048 did ([below](#sampled-replies-and-a-smaller-reader-22-dec-2026)): worth trying with extra slots too |
 
 On by default in the engine since 8 Dec (`Q4E_OFF=name` turns one off; `Q4E_ON=name` turns on the ones not listed here):
@@ -758,7 +872,8 @@ file itself, see [The MTP update of 7 Dec](#the-mtp-update-of-7-dec)).
 
 `engine-q4e/DEPTH.md` describes where a window's time goes at depth and the switches for the indexer. `engine-q4e/bench/`
 has the microbenchmarks that time the new kernels against the old ones and check every word they write (`mb_score.cu`,
-`mb_sel.cu`, `mb_a3c.cu`, `mb_a3p.cu`, `mb_qsa2.cu`).
+`mb_sel.cu`, `mb_a3c.cu`, `mb_a3p.cu`, `mb_qsa2.cu`; of 1 Jan 2027 `mb_rd1.cu` to `mb_rd3.cu` and `mb_sgt.cu` for the read, `mb_att.cu`, `mb_lidx.cu`, `mb_lprep.cu`, `mb_lproj.cu`,
+`mb_qtop.cu` and `mb_gnode.cu` for the windows).
 
 ### A higher power limit while reading (16 Dec 2026)
 
@@ -1068,11 +1183,20 @@ An assistant on our server changed its prompt 6 tokens before the end, so each o
 Now a prompt finds more places to go on from:
 
 - **Before the opening of the reply.** The states are saved in front of `<|im_start|>assistant` (within the prompt's last 16 tokens), not before
-  the last token, and the rest is read in one window. `Q4E_REPLY_HEAD=0`: as before.
+  the last token, and the rest is read in one window. `Q4E_REPLY_HEAD=0`: as before. The two read a prompt's last tokens in different pieces,
+  so the last bits differ and a greedy text may part where two words are about equally likely. On 96 greedy answers
+  [23 did](https://github.com/Megla123/Scream-P100/issues/145). Compare two builds with the same setting: each repeats itself word for word.
 - **Points along a read.** A read in chunks saves the states every 4,096 tokens near the prompt's end and less often farther back: each time the
   distance to the end doubles, so does the gap. A prompt that parts from this one close to its end reads up to ~5,000 tokens again, one that
   parts *d* tokens before it up to about 3 *d*. A point shares its conversation's pieces in the pool and costs its states only, ~38 MB a card.
   `Q4E_CKP_EVERY` sets the 4,096.
+- **At the last question** (1 Jan 2027). A chunked read also saves the states where the prompt's last message begins, when that is a question: the chunk
+  that would cross the place ends there. A chat app that puts the time or its notes into the last question only takes them out of it a turn later, so
+  its next prompt goes on from this place and reads that question, its reply and the new question. There is none before a tool's result, nor within 64
+  tokens of where the read starts (a turn that only adds to the conversation). The chunk more costs 0.1 s on two Titan Xp
+  and 0.1-0.2 s on two P100, once. There, in conversations of 4,900, 7,600 and 11,400 tokens whose notes had changed, 169 tokens were read in 0.16 s, not
+  3,272, 1,913 and 1,588 in 1.5, 0.9 and 0.8 s, with the same answers.
+  `Q4E_ASK_POINT=0`: none.
 - **A program's instructions.** With `"auto_pin": true` the server marks the system prompt and its tools as a
   [shared prefix](#a-shared-prefix-kept-parked-pin-stein3s-54), so a new conversation reads only what follows them. The instructions of several
   programs are kept side by side.
@@ -1093,6 +1217,21 @@ The wait before the reply begins, through Strata's server on our two P100 at 125
 | A new conversation behind 7,800 tokens of instructions | 3.9 s | **0.19 s** |
 | A chat app's next question, with the time in the last message only | ~4 s | **0.4-0.6 s** |
 | The next question about a document of 27,000 tokens | ~14 s | **1.4-1.8 s** |
+
+On two Titan Xp, which read 860 tokens/s, a made-up conversation of 12,600 tokens with notes in the last question only (1 Jan 2027, one run each, the
+Titan's config with `"auto_pin": true`):
+
+| Request | 13 Dec | 31 Dec | **with the point at the last question** |
+|---|---:|---:|---:|
+| First read | 14.7 s | 14.9 s | 14.9 s |
+| The same question with other notes | 14.9 s | 5.0 s | **0.37 s** |
+| The next question | 15.0 s | 5.0 s | **0.39-0.55 s** |
+| A new conversation behind 2,841 tokens of instructions | 3.5 s | 0.08 s | 0.08 s |
+| Back to the first conversation, a new question | 15.1 s | 5.2 s | **0.41 s** |
+| A message about 1,300 tokens before the end rewritten | 15.2 s | 5.2 s | 5.1 s |
+| A message about 7,700 tokens before the end rewritten | 15.3 s | 11.8 s | 11.7 s |
+
+With `Q4E_CKP_EVERY=1024` the message rewritten near the end took 2.75 s: worth having on slow readers.
 
 **Checked** with made-up conversations that have facts in them. Nine requests change the end, come back after another conversation, have an old
 message rewritten or their middle left out: nine right answers, and none knows a fact that its text no longer has; the same with both configs that
@@ -1123,16 +1262,19 @@ The CPU column is our server's two Xeon Bronze 3106 (16 cores at 1.7 GHz). The f
   reply the answer to a 640 x 480 picture begins after 0.55-0.61 s, and the reply stands still for 0.36 s at most. Beside a long read the picture
   is encoded at once as well, but its question is read after that prompt, as before.
 - **No VRAM of its own.** The weights (0.9 GB) wait in page-locked RAM and cross PCIe a block at a time. Everything else happens in the memory that
-  a prompt's chunk uses while it is read, 0.1-0.3 GB a card. The K/V cache stays as large as it was.
+  a prompt's chunk uses while it is read, 0.1-0.3 GB a card. The K/V cache stays as large as it was. Where the chunks are small and lend less
+  (the Titan Xp's), the rest comes from the card's free VRAM, for that picture only.
 - **Closer to the exact result.** Against a computation in double precision the encoder's rows are off by 3.7e-6 to 2.3e-5 (relative), those of
   `strata-vision` on the CPU by 2.2e-3 to 2.0e-2: it multiplies in lower precision. One card or two, a P100 or a GTX 1660 SUPER, the bits are the
   same (11 pictures).
 - **`q4e_vis`**, a small program that `build.sh` makes beside `q4e`, unpacks a picture and scales it to the encoder's size, byte for byte as
   `mtmd` does (292 pictures). It has no weights and no card, so a broken file never reaches the engine.
 - **What the cards cannot take** `strata-vision` reads on the CPU, started for that one picture and ended after it: a picture that needs more
-  memory than a chunk lends, or an engine that started without the encoder.
-- **Other cards** stay with the CPU, and so does UD-Q5_K_XL: its chunks of 1,024 tokens lend too little for a screenshot. The encoder compiles for
-  sm_52 and sm_61 but has never run there. To try it, add the lines below to the config, and please tell us how it went. For the CPU,
+  memory than a chunk lends and the card has free, or an engine that started without the encoder.
+- **Two Titan Xp 12 GB** encode them too, since 1 Jan 2027 ([numbers](#titan-xp-sm_61-12-gb-cards)). Their config needs the lines below.
+- **Other cards** stay with the CPU, and so does UD-Q5_K_XL: its chunks of 1,024 tokens lend too little for a screenshot, and whether its cards have
+  the rest free has not been tried. The encoder compiles for sm_52 and runs on sm_61, but never has on a card with 24 GB. To try it, add the
+  lines below to the config, and please tell us how it went. For the CPU,
   `"threads"` in the config's `vision` part is worth a try: by itself `strata-vision` takes half of the machine's threads, on our 16 cores 8
   and 7.7 s for a 640 x 480 picture; 12 take 5.1 s.
 
@@ -1212,7 +1354,22 @@ exercises with unit tests, two rounds, temperature 0.2.
 story 135.5 → 153.7 tokens/s, Italian 123.0 → 138.7, code 159.0 → 185.2. `gdns` is slower with two blocks an SM and stays off.
 Outside the `#ifdef` this adds one condition on the number of SMs, which 56 SMs always pass; the P100's kernels are the ones from before.
 
-Limits: no pictures (the 24 GB cards below do take them); prompts read slower than llama.cpp (1,150 tokens/s) and Strata (1,212) on the same cards; Titan Xp
+**Pictures on the cards** (1 Jan 2027). With `Q4E_PF_CHUNK=512` the reader lends the encoder 0.08 GB a card, with 256 0.05 GB, and a screenshot needs 0.17. The rest
+comes from the card's free VRAM (about 0.2 GB once the server above has loaded) and goes back after the picture; if it is not there, the CPU reads that
+picture as before. Same cards at 180 W, UD projector `mmproj-F16.gguf`; the CPU column is `strata-vision` of Strata 0.2.29 built for AVX on 12 threads:
+
+| Picture | Tokens | CPU | **Two Titan Xp** | The answer begins after |
+|---|---:|---:|---:|---:|
+| 40 x 30 | 12 | 0.18 s | **0.08 s** | 0.23 s |
+| 640 x 480 | 300 | 4.2 s | **0.21 s** | 0.70 s |
+| 768 x 768 | 576 | 9.7 s | **0.40 s** | 1.20 s |
+| 1280 x 800, 1920 x 1080 | ~1,000 | 20.4 s | **0.86-0.88 s** | 2.22 s |
+
+Through our server (`serve_qwen4.py` on Strata 0.2.9), one run, chunks of 512. Add to the command above `--vision` and `Q4E_VIT=/path/to/mmproj-F16.gguf`, and to the
+config the `vision` lines of [Pictures](#pictures). VRAM is tight: with a desktop on the first card (226 MiB for Xorg and GNOME) the engine did not
+load at all with 64k of context, so give the desktop another card or none.
+
+Limits: prompts read slower than llama.cpp (1,150 tokens/s) and Strata (1,212) on the same cards; Titan Xp
 only (a GTX 1080 Ti's 11 GB will most likely not fit); 64k of context (K/V past 6,144 positions in host memory; 128k does not
 fit, the MTP layer's K/V stays on the cards); Pascal stops at driver 580 and CUDA 12.9.
 
@@ -1306,8 +1463,8 @@ runner, and they are the first `bench/coding` numbers we have seen for q4e.
 **404 Engine's writing kernels without peer access** (spamferkel, 30 Dec 2026, [#131](https://github.com/Megla123/Scream-P100/issues/131)): `Q4E_ON=joint,kdense,khead,moetg,rt1` writes 5 % faster at every depth, 113.0 → 118.7 tok/s in a short
 conversation and 100.9 → 105.8 after 29,693 tokens, with the same bits. (`joint` needs cards that reach each other and stays off here.) `leap`, which the Titan Xp's line above has as well, cost 17 % on this pair. It brings
 one launch for the experts' three matrices (`leapmoe`), and that one took the offset off Q6_K's weights with an f16 addition for each of them, which GP102 does at 1/64 of the f32 rate. This profile keeps Q6_K
-(`Q4E_KEEP_Q6K=1`); the Titan Xp's makes Q5_K of it, which has no such addition. Since 31 Dec these builds add in f32, to the same bits. **Nobody has measured that on a card yet**, so leave `leap` out, or try it and tell
-us. `Q4E_OFF=leapmoe` now takes that one launch out of `leap`.
+(`Q4E_KEEP_Q6K=1`); the Titan Xp's makes Q5_K of it, which has no such addition. Since 31 Dec these builds add in f32, to the same bits. On two Titan Xp that keep Q6_K, dexmac221 measured 104.9 tok/s with `leapmoe` before and **124.9** after (124.1 without that launch), so there `leap` can stay whole. It has
+not been measured on a P40 yet: try it and tell us. `Q4E_OFF=leapmoe` takes that one launch out of `leap`.
 
 Two things worth knowing before running one for a week:
 
@@ -1414,13 +1571,14 @@ after a load), 155 MB more a card, writing unchanged. Not the same bits: one 15k
   questions read in 160 ms each and answered alongside it). Two conversations longer than the large extra slot take turns:
   the second one's prompt, or its reply once its slot is full, waits for the first one's reply to end (Strata's server, taught
   by `setup.sh`, retries for up to ~40 minutes, a try a second). A fifth conversation waits for a free slot.
-- 404 Engine's writing kernels run for one conversation on two P100; several at once use them in part, other cards not at all.
+- 404 Engine's writing kernels and ours of 1 Jan 2027 run on two P100; several conversations at once use most of them, other cards none.
 - Two cards only.
 
 ## Credits
 
 **[404 Engine](https://github.com/junkgpulab/404-engine)** by **Junk GPU Lab** (MIT): the writing kernels of 30 Dec 2026
-([more](#the-writing-kernels-of-404-engine-30-dec-2026)). [Strata](https://github.com/Niko1221/Strata)'s server and engine protocol serve q4e; the split engine of
+([more](#the-writing-kernels-of-404-engine-30-dec-2026)), which the kernels of 1 Jan 2027 build on. [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo and its [ROCm port](https://github.com/dardeaw/basalt-rocm) by dardeaw (MIT):
+ideas for the drafts and the sampled picks of 1 Jan 2027. [Strata](https://github.com/Niko1221/Strata)'s server and engine protocol serve q4e; the split engine of
 [sFNX](https://github.com/johnfink8/sfnx) and Strata showed what two cards can do together on one layer. llama.cpp is the
 reference q4e is checked against, and the picture encoder follows its `mtmd`; `q4e_vis` unpacks pictures with Sean Barrett's
 [stb_image](https://github.com/nothings/stb). The shared prefixes (`pin=`) are stein3's

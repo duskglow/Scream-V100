@@ -27,6 +27,7 @@ client (our node and bridge) asks: /health (loaded: false while the engine loads
 import argparse
 import base64
 import codecs
+import collections
 import ctypes
 import json
 import os
@@ -117,6 +118,14 @@ def token_bytes(i):
 # ------------------------------------------------------------------ the template
 def _tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
     return json.dumps(x, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
+
+
+def _encoded(obj):
+    """JSON for the wire. A lone surrogate (a tool call with "\\ud800" in its arguments) has no UTF-8 bytes: it stays an escape."""
+    try:
+        return json.dumps(obj, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return json.dumps(obj).encode()
 
 
 def _raise(msg):
@@ -463,8 +472,130 @@ def prompt_ids(text, pics):
 # ------------------------------------------------------------------ the engine (q4e's line protocol)
 STATE = {"ready": False, "busy": False, "n_total": 0, "n_cache": 0, "n_done": 0, "n_decoded": 0, "requests": 0, "t_start": 0.0,
          "info": ""}
-TOTALS = {"prompt_tokens": 0, "prompt_seconds": 0.0, "cached_tokens": 0, "predicted": 0, "predicted_seconds": 0.0}
+TOTALS = {"prompt_tokens": 0, "prompt_seconds": 0.0, "cached_tokens": 0, "predicted": 0, "predicted_seconds": 0.0,
+         "draft_accepted": 0, "draft_offered": 0}
 LOCK = threading.Lock()
+
+# Speed-graph history, sampled server-side once a second. Decode is a 2 s sliding-window rate;
+# prefill is the cumulative mean over newly read tokens, frozen while generating.
+HISTORY = 60
+RATE_WINDOW_S = 2.0
+RATE_MIN_SPAN_S = 0.25
+SPEED_KEPT = 500
+MON_HIST = {"tok_s": collections.deque(maxlen=HISTORY), "prefill_tok_s_mean": collections.deque(maxlen=HISTORY),
+            "disk_read_mb": collections.deque(maxlen=HISTORY), "disk": {}}
+SPEED_WIN = collections.deque(maxlen=SPEED_KEPT)
+LIVE_RATE = {"tok_s": None, "prefill_tok_s_mean": None, "disk_read_mb": None, "disk_write_mb": None, "disks": {}}
+_DISK_PREV = None
+_DISK_SKIP = re.compile(r"(?:^|[a-z])\dp\d+$|^sd[a-z]+\d+$|^vd[a-z]+\d+$|^hd[a-z]+\d+$|^dm-\d+$|^loop\d+$|^ram\d+$")
+_RATE_WIN = collections.deque()
+_RATE_REQUEST = None
+
+
+def _monitor_sample():
+    global _RATE_REQUEST
+    now = time.time()
+    st = dict(STATE)
+    # A new request can start before the sampler sees its zero-token reading phase.
+    # Never difference its token count against the previous request's window.
+    request = (st.get("requests"), st.get("t_start"))
+    if request != _RATE_REQUEST:
+        _RATE_WIN.clear()
+        _RATE_REQUEST = request
+    generating = bool(st.get("busy")) and st.get("n_decoded", 0) > 0
+    reading = bool(st.get("busy")) and not st.get("n_decoded")
+    if generating:
+        if _RATE_WIN and st["n_decoded"] < _RATE_WIN[-1][1]:
+            _RATE_WIN.clear()
+        _RATE_WIN.append((now, st["n_decoded"]))
+        while _RATE_WIN and now - _RATE_WIN[0][0] > RATE_WINDOW_S:
+            _RATE_WIN.popleft()
+        if len(_RATE_WIN) >= 2 and _RATE_WIN[-1][0] - _RATE_WIN[0][0] >= RATE_MIN_SPAN_S:
+            rate = (_RATE_WIN[-1][1] - _RATE_WIN[0][1]) / (_RATE_WIN[-1][0] - _RATE_WIN[0][0])
+        else:
+            rate = st["n_decoded"] / max(RATE_MIN_SPAN_S, now - st["t_start"]) if st.get("t_start") else 0.0
+        LIVE_RATE["tok_s"] = round(rate, 1)
+        MON_HIST["tok_s"].append(round(rate, 2))
+    else:
+        LIVE_RATE["tok_s"] = None
+        _RATE_WIN.clear()
+        MON_HIST["tok_s"].append(0.0)
+    if reading:
+        elapsed = now - st["t_start"] if st.get("t_start") else 0.0
+        LIVE_RATE["prefill_tok_s_mean"] = round(st["n_done"] / elapsed, 1) if st.get("n_done") and elapsed > 0 else None
+        MON_HIST["prefill_tok_s_mean"].append(round(st["n_done"] / elapsed, 2) if st.get("n_done") and elapsed > 0 else 0.0)
+    elif st.get("busy"):
+        MON_HIST["prefill_tok_s_mean"].append(0.0)
+    else:
+        LIVE_RATE["prefill_tok_s_mean"] = None
+        MON_HIST["prefill_tok_s_mean"].append(0.0)
+    _disk_sample(now)
+
+
+def _disk_totals():
+    out = {}
+    with open("/proc/diskstats") as f:
+        for line in f:
+            p = line.split()
+            if len(p) >= 10 and not _DISK_SKIP.search(p[2]):
+                out[p[2]] = (int(p[5]), int(p[9]))
+    return out
+
+
+def _disk_zero():
+    LIVE_RATE["disk_read_mb"] = LIVE_RATE["disk_write_mb"] = None
+    LIVE_RATE["disks"] = {}
+    MON_HIST["disk_read_mb"].append(0.0)
+    for dq in MON_HIST["disk"].values():
+        dq.append(0.0)
+
+
+def _disk_sample(now):
+    global _DISK_PREV
+    try:
+        totals = _disk_totals()
+    except (OSError, ValueError):
+        _disk_zero()
+        return
+    prev, _DISK_PREV = _DISK_PREV, (now, totals)
+    if prev is None or now <= prev[0]:
+        _disk_zero()
+        return
+    dt = now - prev[0]
+    disks, read, write = {}, 0.0, 0.0
+    for name, (r, w) in totals.items():
+        pr, pw = prev[1].get(name, (r, w))
+        rr, rw = round((r - pr) * 512 / dt / 2 ** 20, 2), round((w - pw) * 512 / dt / 2 ** 20, 2)
+        disks[name] = {"read": rr, "write": rw}
+        read += rr
+        write += rw
+        dq = MON_HIST["disk"].setdefault(name, collections.deque(maxlen=HISTORY))
+        dq.append(rr)
+    for name in list(MON_HIST["disk"]):
+        if name not in totals:
+            del MON_HIST["disk"][name]
+    LIVE_RATE["disks"] = disks
+    LIVE_RATE["disk_read_mb"] = round(read, 2)
+    LIVE_RATE["disk_write_mb"] = round(write, 2)
+    MON_HIST["disk_read_mb"].append(LIVE_RATE["disk_read_mb"])
+
+
+def _monitor_loop():
+    while True:
+        try:
+            _monitor_sample()
+        except Exception:
+            pass
+        time.sleep(1.0)
+
+
+def _speed_stats():
+    rng, mean = {}, {}
+    for key in ("decode", "prefill"):
+        v = [r[key] for r in SPEED_WIN if r.get(key) not in (None, 0) and r[key] > 0]
+        rng[key] = {"min": min(v), "max": max(v), "n": len(v)} if v else None
+        mean[key] = round(sum(v) / len(v), 2) if v else None
+    return {"range": rng, "mean": mean}
 
 
 class Engine:
@@ -501,6 +632,28 @@ class Engine:
             return self.q.get(timeout=timeout)
         except queue.Empty:
             return None
+
+    def drain(self):
+        """The rest of an answer nobody reads any more, up to its DONE or ERR: left in the queue, it would be the next request's.
+        It returns in step or not at all: an engine that does not get there in 600 s is killed, and the server ends with it (_read)."""
+        def late():
+            try:
+                print("m5n_server: no end of an answer 600 s after its STOP", file=sys.stderr, flush=True)
+            finally:
+                self.p.kill()
+        t = threading.Timer(600, late)
+        t.daemon = True
+        try:
+            t.start()
+        except RuntimeError:   # no thread left for it
+            self.p.kill()
+        try:
+            self.send("STOP")
+        except OSError:   # the engine is gone, and the server is about to be
+            pass
+        while not (self.line(1.0) or "").startswith(("DONE ", "ERR ")):
+            pass
+        t.cancel()
 
 
 ENGINE = None
@@ -570,7 +723,7 @@ class Parts:
             name = "".join(self.name).strip()
             raw = "".join(self.args).strip()
             try:
-                args = json.dumps(json.loads(raw), ensure_ascii=False) if raw else "{}"
+                args = _encoded(json.loads(raw)).decode() if raw else "{}"
             except ValueError:
                 args = raw
             if name:
@@ -647,7 +800,7 @@ class ChatStream:
         self.last = time.monotonic()
 
     def data(self, obj):
-        self.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode() + b"\n\n")
+        self.write(b"data: " + _encoded(obj) + b"\n\n")
 
     def event(self, delta, finish=None, **extra):
         self.data({**self.chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **extra})
@@ -665,6 +818,45 @@ class ChatStream:
         self.calls += 1
 
 
+def monitor_data():
+    st, tot, ss = dict(STATE), dict(TOTALS), _speed_stats()
+    return {"ready": st.get("ready", False), "busy": st.get("busy", False),
+            "n_total": st.get("n_total", 0), "n_cache": st.get("n_cache", 0),
+            "n_done": st.get("n_done", 0), "n_decoded": st.get("n_decoded", 0),
+            "requests": st.get("requests", 0), "info": st.get("info", ""),
+            "alias": A.alias, "model": A.model, "ctx": A.ctx,
+            "drafter": f"prompt lookup ({LOOKUP})" if LOOKUP else "", "vision": bool(A.mmproj),
+            "prompt_tokens": tot.get("prompt_tokens", 0), "prompt_seconds": tot.get("prompt_seconds", 0.0),
+            "cached_tokens": tot.get("cached_tokens", 0), "predicted": tot.get("predicted", 0),
+            "draft_accepted": tot.get("draft_accepted", 0), "draft_offered": tot.get("draft_offered", 0),
+            "predicted_seconds": tot.get("predicted_seconds", 0.0),
+            "tok_s": LIVE_RATE["tok_s"], "prefill_tok_s_mean": LIVE_RATE["prefill_tok_s_mean"],
+            "disk_read_mb": LIVE_RATE["disk_read_mb"], "disk_write_mb": LIVE_RATE["disk_write_mb"],
+            "disks": LIVE_RATE.get("disks", {}),
+            "history": {"tok_s": list(MON_HIST["tok_s"]), "prefill_tok_s_mean": list(MON_HIST["prefill_tok_s_mean"]),
+                        "disk_read_mb": list(MON_HIST["disk_read_mb"]),
+                        "disk": {name: list(dq) for name, dq in MON_HIST["disk"].items()}},
+            "speed_range": ss["range"], "speed_mean": ss["mean"]}
+
+
+_MONITOR_HTML = None
+_MONITOR_MTIME = None
+
+
+def render_monitor():
+    global _MONITOR_HTML, _MONITOR_MTIME
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.html")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return _MONITOR_HTML or ""
+    if _MONITOR_HTML is None or mtime != _MONITOR_MTIME:
+        with open(path, encoding="utf-8") as f:
+            _MONITOR_HTML = f.read()
+        _MONITOR_MTIME = mtime
+    return _MONITOR_HTML
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -672,7 +864,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, obj, ctype="application/json"):
-        b = obj.encode() if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False).encode()
+        b = obj.encode() if isinstance(obj, str) else _encoded(obj)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
@@ -703,6 +895,10 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/monitor/data" and not A.no_webui:
+            return self._send(200, monitor_data())
+        if path in ("/", "/monitor") and not A.no_webui:
+            return self._send(200, render_monitor(), "text/html; charset=utf-8")
         if path == "/health":
             if not STATE["ready"]:
                 return self._send(503, {"status": "loading", "loaded": False, "error": {"message": "Loading model", "code": 503}})
@@ -784,7 +980,7 @@ class H(BaseHTTPRequestHandler):
 
         acquired = False
         done = emb = None
-        sent = False
+        owed = False   # the engine still owes the end of this answer
         try:
             if stream:
                 stream.start()
@@ -800,35 +996,24 @@ class H(BaseHTTPRequestHandler):
             STATE["requests"] += 1
             if used:
                 emb = VIS.embeddings(used, service)
-            ENGINE.send(gen_line(ids, mx, body, emb, keys, img_pad))
-            sent = True
+            line = gen_line(ids, mx, body, emb, keys, img_pad)
+            owed = True
+            ENGINE.send(line)
             pp = Parts()
             think, content, calls = [], [], []
             out = []
-            stopped = False
             while done is None:
                 line = ENGINE.line(1.0)
                 if line is None:
-                    try:
-                        service()
-                    except ClientDisconnected:
-                        if not stopped:
-                            ENGINE.send("STOP")
-                            stopped = True
-                        if not stream:
-                            raise
+                    service()
                     continue
                 if line.startswith("T "):
                     tok = int(line[2:])
                     out.append(tok)
                     STATE["n_decoded"] = len(out)
                     for kind, val in pp.feed(tok):
-                        if stream and not stopped:
-                            try:
-                                stream.part(kind, val)
-                            except ClientDisconnected:
-                                ENGINE.send("STOP")
-                                stopped = True
+                        if stream:
+                            stream.part(kind, val)
                         if kind == "tool":
                             calls.append(val)
                         else:
@@ -838,35 +1023,31 @@ class H(BaseHTTPRequestHandler):
                 elif line.startswith("PP "):
                     p = line.split()
                     STATE["n_done"] = int(p[1]) - STATE["n_cache"]
-                    if stream and not stopped:
-                        try:
-                            stream.keepalive()
-                        except ClientDisconnected:
-                            ENGINE.send("STOP")
-                            stopped = True
-                    elif not stopped and self._gone(False):
-                        ENGINE.send("STOP")
-                        stopped = True
+                    if stream:
+                        stream.keepalive()
+                    elif self._gone(False):
+                        raise ClientDisconnected
                 elif line.startswith("DONE "):
+                    owed = False
                     done = line.split()
                 elif line.startswith("ERR "):
+                    owed = False
                     raise RuntimeError("engine: " + line[4:])
             for kind, val in pp.finish():
-                if stream and not stopped:
+                if stream:
                     stream.part(kind, val)
                 if kind == "tool":
                     calls.append(val)
                 else:
                     (think if kind == "r" else content).append(val)
-            if stopped:
-                raise ClientDisconnected
             # DONE <generated> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <acc> <off> <reused>
             n, prompt_ms, decode_ms, fin, reused = int(done[1]), float(done[3]), float(done[4]), done[5], int(done[8])
+            draft_acc, draft_off = int(done[6]), int(done[7])
             finish = "tool_calls" if calls else ("stop" if fin == "stop" else "length" if fin == "length" else "stop")
             read = n_ids - reused
             timings = {"prompt_n": read, "cache_n": reused, "prompt_ms": prompt_ms, "prompt_per_second": read / max(prompt_ms / 1000, 1e-9),
                        "predicted_n": n, "predicted_ms": decode_ms, "predicted_per_second": n / max(decode_ms / 1000, 1e-9),
-                       "draft_n": 0, "draft_n_accepted": 0}
+                       "draft_n": draft_off, "draft_n_accepted": draft_acc}
             usage = {"prompt_tokens": n_ids, "completion_tokens": n, "total_tokens": n_ids + n,
                      "prompt_tokens_details": {"cached_tokens": reused}}
             TOTALS["prompt_tokens"] += read
@@ -874,6 +1055,10 @@ class H(BaseHTTPRequestHandler):
             TOTALS["cached_tokens"] += reused
             TOTALS["predicted"] += n
             TOTALS["predicted_seconds"] += decode_ms / 1000
+            TOTALS["draft_accepted"] += draft_acc
+            TOTALS["draft_offered"] += draft_off
+            SPEED_WIN.append({"decode": n / (decode_ms / 1000) if decode_ms > 0 and n > 0 else None,
+                              "prefill": read / (prompt_ms / 1000) if prompt_ms > 0 and read > 0 else None})
             print(f"m5n_server: request: prompt {n_ids} tokens ({reused} reused, {read} read in {prompt_ms / 1000:.1f} s), "
                   f"tokenize {1000 * t_tok:.0f} ms, {n} written in {decode_ms / 1000:.1f} s ({timings['predicted_per_second']:.1f} tok/s), "
                   f"{len(calls)} tool calls, {fin}", file=sys.stderr, flush=True)
@@ -891,12 +1076,6 @@ class H(BaseHTTPRequestHandler):
         except ClientDisconnected:
             self.close_connection = True
             print("m5n_server: the client left", file=sys.stderr, flush=True)
-            if sent and done is None:   # the engine's reply to the STOP, so the next request starts clean
-                t_end = time.monotonic() + 600
-                while time.monotonic() < t_end:
-                    line = ENGINE.line(1.0)
-                    if line and (line.startswith("DONE ") or line.startswith("ERR ")):
-                        break
         except Exception as ex:
             print(f"m5n_server: failed: {ex}", file=sys.stderr, flush=True)
             if stream:
@@ -908,6 +1087,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(500, {"error": {"message": str(ex)}})
         finally:
             if acquired:
+                if owed:
+                    ENGINE.drain()   # so the next request starts clean, whatever went wrong here
                 STATE.update(busy=False)
                 LOCK.release()
             if emb:
@@ -936,6 +1117,8 @@ if __name__ == "__main__":
     if A.mmproj:
         VIS = Vis()
     threading.Thread(target=lambda: TOK.ids("", False), daemon=True).start()   # the tokenizer up before the first request
+    if not A.no_webui:  # the Speed graphs' 1 s history; --no-webui turns the whole monitor off
+        threading.Thread(target=_monitor_loop, daemon=True).start()
     srv = ThreadingHTTPServer((A.host, A.port), H)
     srv.daemon_threads = True
     print(f"m5n_server: {A.alias} on {A.host}:{A.port}, ctx {A.ctx}", file=sys.stderr, flush=True)

@@ -99,7 +99,8 @@ static void deq_q4k_row(const uint8_t* row, int nb, float* y) {
 
 struct Mat {   // Q4_K rows on a card
     uint8_t* d = nullptr;
-    int rows = 0, nb = 0;
+    int rows = 0, nb = 0, compact = 0;   // compact: 0 stock IL32 (144 B), 1 exact uniform float2 (136 B, MG_Q4C=1)
+    int blk_bytes() const { return compact ? QBC : QB; }
 };
 struct Layer {
     Mat qkvg, o, gu, fd;   // the card's rows of Wq | Wk | Wv | Wgate (4352), Wo's columns, its rows of ffn gate | up (19968), Wdown's columns
@@ -157,6 +158,7 @@ struct Model {
     int ctx = 8192, tmax = 512;
     float rope_base = 500000.f, logit_scale = 0.196f, softcap = 20.f;
     int swa_window = 2048;
+    bool p2p = false;
     Card cards[NC];
     const uint8_t* embd = nullptr;   // token_embd rows in the mapping
     explicit Model(const std::string& p) : g(p) {}
@@ -187,24 +189,45 @@ static float* up_f32(Card& K, const q4e::GTensor& t) {
 }
 // a matrix's rows (ggml's order, gathered on the host) to the card; MG_LR=1 (default, 21 Dec): interleaved by 32 rows (IL32, mg_lr.cuh)
 static void up_mat(Card& K, Mat& m, const uint8_t* h) {
-    const size_t bytes = (size_t) m.nb * QB * m.rows;
-    m.d = (uint8_t*) dalloc(K, bytes);
     if (!g_il) {
+        m.compact = 0;
+        const size_t bytes = (size_t) m.nb * QB * m.rows;
+        m.d = (uint8_t*) dalloc(K, bytes);
         CK(cudaMemcpy(m.d, h, bytes, cudaMemcpyHostToDevice));
         return;
     }
     if (m.rows % 32) throw std::runtime_error("mg: a matrix's rows are not whole groups of 32");
-    std::vector<uint8_t> t(bytes);
     constexpr int nt = 4;
     const int ng = m.rows / 32;
-    const size_t gb = (size_t) 32 * m.nb * QB;
+    const size_t src_gb = (size_t) 32 * m.nb * QB;
+    bool use_c = false;
+#if !MG_F32
+    if (g_q4c) {
+        bool u[nt];
+        std::vector<std::thread> chk;
+        for (int i = 0; i < nt; ++i)
+            chk.emplace_back([&, i]() {
+                const int a = (int) ((int64_t) ng * i / nt), b = (int) ((int64_t) ng * (i + 1) / nt);
+                u[i] = is_uniform_q4k(h + src_gb * a, 32 * (b - a), m.nb);
+            });
+        for (auto& x : chk) x.join();
+        use_c = u[0] && u[1] && u[2] && u[3];
+    }
+#endif
+    m.compact = use_c ? 1 : 0;
+    const int bb = m.blk_bytes();
+    const size_t dst_gb = (size_t) 32 * m.nb * bb;
+    const size_t bytes = (size_t) m.nb * bb * m.rows;
+    m.d = (uint8_t*) dalloc(K, bytes);
+    std::vector<uint8_t> t(bytes);
     std::vector<std::thread> th;
     float sm[nt];
     for (int i = 0; i < nt; ++i)
         th.emplace_back([&, i]() {
             const int a = (int) ((int64_t) ng * i / nt), b = (int) ((int64_t) ng * (i + 1) / nt);
-            to_il32(h + gb * a, 32 * (b - a), m.nb, t.data() + gb * a);
-            sm[i] = q4k_scmax(h + gb * a, (size_t) 32 * (b - a) * m.nb);
+            if (use_c) to_il32_c(h + src_gb * a, 32 * (b - a), m.nb, t.data() + dst_gb * a);
+            else to_il32(h + src_gb * a, 32 * (b - a), m.nb, t.data() + dst_gb * a);
+            sm[i] = q4k_scmax(h + src_gb * a, (size_t) 32 * (b - a) * m.nb);
         });
     for (auto& x : th) x.join();
     wide_add(m.d, bytes, *std::max_element(sm, sm + nt));
@@ -396,6 +419,7 @@ static void setup_xch(Model& M) {
         }
         for (int c = 0; c < NC; ++c) M.cards[c].XF = XchF{in[1 - c], in[c]};
     }
+    M.p2p = p2p;
     std::fprintf(stderr, "mg: exchange %s\n", p2p ? "card to card (P2P)" : "through mapped host memory");
 }
 
@@ -580,10 +604,12 @@ struct Engine {
         const size_t segs = (size_t) TT * ldy;
         const int key = f.rl * 1000 + f.wpb * 100 + f.ts;
         switch (key) {
-#define MG_LR_CASE(R, B, S)                                                                                                                  \
-    case R * 1000 + B * 100 + S:                                                                                                             \
-        if constexpr (lr_used(TT, R * 1000 + B * 100 + S)) k_lr<TT, R, B, S><<<g, nt, 0, K.st>>>(W, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, segs); \
-        else throw std::runtime_error("mg: this k_lr is not built (MG_LR_ALL)");                                                              \
+#define MG_LR_CASE(R, B, S)                                                                                                                       \
+    case R * 1000 + B * 100 + S:                                                                                                                  \
+        if constexpr (lr_used(TT, R * 1000 + B * 100 + S)) {                                                                                      \
+            if (m.compact) k_lr_c<TT, R, B, S><<<g, nt, 0, K.st>>>(m.d, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, segs);                        \
+            else k_lr<TT, R, B, S><<<g, nt, 0, K.st>>>(W, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, segs);                                      \
+        } else throw std::runtime_error("mg: this k_lr is not built (MG_LR_ALL)");                                                                \
         break;
             MG_LR_CASE(1, 2, 4) MG_LR_CASE(1, 4, 4) MG_LR_CASE(2, 4, 4) MG_LR_CASE(1, 4, 8) MG_LR_CASE(1, 8, 8) MG_LR_CASE(2, 8, 8)
 #undef MG_LR_CASE
@@ -641,9 +667,23 @@ struct Engine {
     }
     int xw = env("MG_XW") ? std::atoi(env("MG_XW")) : 2;   // floats a store of the windows' exchange (1: k_join's words)
     int jq = env("MG_JQ") ? std::atoi(env("MG_JQ")) : 1;   // 1: the exchange of eight 15-bit values a word (mg_xq.cuh); only with nw: its vectors have a scale a column part, which k_lr does not read
+    int xdma_win = env("MG_XDMA_WIN") ? std::atoi(env("MG_XDMA_WIN")) : 0;   // 1: copy-engine DMA + XNIL bit-exact f32 window/drafter exchange (P2P & nw)
+    int xdma_min_t = env("MG_XDMA_MIN_T") ? std::max(1, std::atoi(env("MG_XDMA_MIN_T"))) : 2;
     void joinp(Card& K, int T, const float* pw, const float* wn) {
         const size_t ss = (size_t) T * N;
         const unsigned k = K.jk++;
+        if (nw && xdma_win && M.p2p) {
+            const unsigned mk = K.mk++;
+            if (T >= xdma_min_t) {
+                const int slot = (int) (k % XSLOTS);
+                k_part_reduce_xnil_q<LWP><<<dim3(T, LWP), XQT, 0, K.st>>>(K.part, ss, K.xa);
+                CK(cudaMemcpyAsync(K.XF.send + (size_t) slot * WMAXB * N, K.xa, (size_t) T * N * 4, cudaMemcpyDefault, K.st));
+                k_join_xnil_wait_q<<<dim3(T, LWP), XQT, 0, K.st>>>(K.xa, K.XF.recv, slot, k, K.c, K.x, pw, wn, K.lx, K.meet, mk);
+                return;
+            }
+            k_join_sm_q<LWP><<<dim3(T, LWP), XQT, 0, K.st>>>(K.part, ss, K.XF.send, K.XF.recv, k, K.c, K.x, pw, wn, K.lx, K.meet, mk);
+            return;
+        }
         if (jq && nw) return (void) (k_joinq<SG_O><<<dim3(T, LWP), XQT, 0, K.st>>>(K.part, ss, (uint4*) K.XF.send, (uint4*) K.XF.recv, k, K.x, pw, wn, K.lx, K.meet, K.mk++));
         if (xw == 4) k_joinp<4, SG_O><<<T, 1024, 0, K.st>>>(K.part, ss, K.XF, K.X, k, K.c, K.x, pw, wn, K.lx);
         else if (xw == 2) k_joinp<2, SG_O><<<T, 1024, 0, K.st>>>(K.part, ss, K.XF, K.X, k, K.c, K.x, pw, wn, K.lx);
@@ -661,7 +701,8 @@ struct Engine {
     }
     template <int TT, int RL, int WPB>
     void lw_go(Card& K, const Mat& m, const LrX& lx, float* y, int ldy) {
-        k_lw<TT, RL, WPB><<<nsm[K.c], WPB * 32, lw_smem(m.nb, TT), K.st>>>((const uint4*) m.d, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, (size_t) TT * ldy);
+        if (m.compact) k_lw_c<TT, RL, WPB><<<nsm[K.c], WPB * 32, lw_smem(m.nb, TT), K.st>>>(m.d, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, (size_t) TT * ldy);
+        else k_lw<TT, RL, WPB><<<nsm[K.c], WPB * 32, lw_smem(m.nb, TT), K.st>>>((const uint4*) m.d, m.rows, m.nb, lx.xh, lx.ssn, lx.un, y, ldy, (size_t) TT * ldy);
     }
     // rows a lane and warps by the window's size: free (the bits stay)
     template <int TT>
@@ -751,6 +792,7 @@ struct Engine {
     }
     std::function<void(int)> before_window;   // the drafter: the committed rows still waiting into its context before they are overwritten
     int wfrow = 0;                            // the window's features go to rows wfrow .. of Card::wfeat (behind the waiting ones)
+    bool capture_rfeat = true;                // MG_D2_INJ: skip k_d2_feat on read chunks outside the drafter's ring window
     void window(int c, int pos0, int T) {
         Card& K = M.cards[c];
         CK(cudaSetDevice(c));
@@ -861,7 +903,7 @@ struct Engine {
             int h = 0;
             for (int a = 0; a < T; a += part, ++h) {
                 const int b = std::min(T, a + part);
-                gemm_q4k(W->d, W->rows, W->nb, X + (size_t) a * ldx, b - a, K.part + (size_t) a * N, N, K.st);
+                gemm_q4k(W->d, W->rows, W->nb, X + (size_t) a * ldx, b - a, K.part + (size_t) a * N, N, K.st, W->compact);
                 CK(cudaEventRecord(K.evg[h], K.st));
                 CK(cudaStreamWaitEvent(K.st2, K.evg[h], 0));
                 CK(cudaMemcpyPeerAsync(O.dinbox + off + (size_t) a * N, 1 - c, K.part + (size_t) a * N, c, (size_t) (b - a) * N * 4, K.st2));
@@ -869,7 +911,7 @@ struct Engine {
             CK(cudaEventRecord(K.evx[k % XSLOTS], K.st2));
             CK(cudaStreamWaitEvent(K.st, K.evx[k % XSLOTS], 0));   // this card's copies done before part is written again
         } else {
-            if (W) gemm_q4k(W->d, W->rows, W->nb, X, T, K.part, N, K.st);
+            if (W) gemm_q4k(W->d, W->rows, W->nb, X, T, K.part, N, K.st, W->compact);
             CK(cudaMemcpyPeerAsync(O.dinbox + off, 1 - c, K.part, c, (size_t) T * N * 4, K.st));
             CK(cudaEventRecord(K.evx[k % XSLOTS], K.st));
         }
@@ -886,17 +928,17 @@ struct Engine {
     bool lastkv = !(env("MG_LASTKV") && std::atoi(env("MG_LASTKV")) == 0);
     void last_layer(Card& K, int c, Layer& L, int pos0, int T, int need) {
         const int win = L.swa ? M.swa_window : 0, il = NL - 1;
-        gemm_q4k(L.qkvg.d + (size_t) QC * L.qkvg.nb * QB, 2 * HD, L.qkvg.nb, K.xa16, T, K.qkvg + QC, QKVG, K.st);   // (IL32: whole groups of 32 rows)
+        gemm_q4k(L.qkvg.d + (size_t) QC * L.qkvg.nb * L.qkvg.blk_bytes(), 2 * HD, L.qkvg.nb, K.xa16, T, K.qkvg + QC, QKVG, K.st, L.qkvg.compact);   // (IL32: whole groups of 32 rows)
         k_qk<<<dim3(1, T), HD, 0, K.st>>>(K.qkvg, QKVG, L.qn, L.kn, pos0, L.swa ? 1 : 0, M.rope_base, L.K, L.V, L.cap, nullptr, QHC);
         const int n = T - need;
         if (n <= 0) return;
         const __half* X = K.xa16 + (size_t) need * N;
         float* x = K.x + (size_t) need * N;
-        gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, X, n, K.qkvg, QKVG, K.st);
+        gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, X, n, K.qkvg, QKVG, K.st, L.qkvg.compact);
         k_qk<<<dim3(QHC + 1, n), HD, 0, K.st>>>(K.qkvg, QKVG, L.qn, L.kn, pos0 + need, L.swa ? 1 : 0, M.rope_base, L.K, L.V, L.cap, nullptr);
         fa_launch(fa, K.qkvg, QKVG, n, L.K, L.V, L.cap, pos0 + need, win, 1.f / sqrtf((float) HD), K.o16, K.st);
         xjoin_dma(K, c, n, L.pa, L.fn, nullptr, K.xa16, &L.o, K.o16, x);
-        gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16, n, K.gu, 2 * FFC, K.st);
+        gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16, n, K.gu, 2 * FFC, K.st, L.gu.compact);
         k_swiglu16<<<cdiv(n * FFC, 256), 256, 0, K.st>>>(K.gu, K.h16, n);
         xjoin_dma(K, c, n, L.pf, K.onorm, K.xa + (size_t) need * N, nullptr, &L.fd, K.h16, x);
         (void) il;
@@ -912,7 +954,7 @@ struct Engine {
         const unsigned k = K.hj[s]++;
         const size_t row = (size_t) t0 * N, off = (size_t) (k % XSLOTS) * M.tmax * N + row;
         cudaStream_t st = K.hs[s], cp = K.hc[s];
-        gemm_q4k(W.d, W.rows, W.nb, X, n, K.part + row, N, st);
+        gemm_q4k(W.d, W.rows, W.nb, X, n, K.part + row, N, st, W.compact);
         CK(cudaEventRecord(K.hp[s], st));
         CK(cudaStreamWaitEvent(cp, K.hp[s], 0));
         CK(cudaMemcpyPeerAsync(O.dinbox + off, 1 - c, K.part + row, c, (size_t) n * N * 4, cp));
@@ -940,10 +982,10 @@ struct Engine {
                 cudaStream_t st = K.hs[s];
                 float *x = K.x + (size_t) t0 * N, *qk = K.qkvg + (size_t) t0 * QKVG;
                 __half *xh = K.xa16 + (size_t) t0 * N, *o = K.o16 + (size_t) t0 * QC;
-                if (K.rfeat)
+                if (K.rfeat && capture_rfeat)
                     for (int k = 0; k < 5; ++k)
                         if (FEAT_L[k] == il) k_d2_feat<<<cdiv(n * N, 256), 256, 0, st>>>(x, n, k, nullptr, K.rfeat + (size_t) t0 * 5 * N);
-                gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, xh, n, qk, QKVG, st);
+                gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, xh, n, qk, QKVG, st, L.qkvg.compact);
                 k_qk<<<dim3(QHC + 1, n), HD, 0, st>>>(qk, QKVG, L.qn, L.kn, pos0 + t0, L.swa ? 1 : 0, M.rope_base, L.K, L.V, L.cap, nullptr);
                 if (s == 0) CK(cudaEventRecord(K.hk[0], st));
                 else CK(cudaStreamWaitEvent(st, K.hk[0], 0));
@@ -954,7 +996,7 @@ struct Engine {
                 const int t0 = at[s], n = cnt[s];
                 float* gu = K.gu + (size_t) t0 * 2 * FFC;
                 __half* h16 = K.h16 + (size_t) t0 * FFC;
-                gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16 + (size_t) t0 * N, n, gu, 2 * FFC, K.hs[s]);
+                gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16 + (size_t) t0 * N, n, gu, 2 * FFC, K.hs[s], L.gu.compact);
                 k_swiglu16<<<cdiv(n * FFC, 256), 256, 0, K.hs[s]>>>(gu, h16, n);
                 half_join(K, c, s, t0, n, L.fd, h16, L.pf, K.L[(size_t) il + 1].an);
             }
@@ -977,7 +1019,7 @@ struct Engine {
         for (int il = 0; il < NL; ++il) {
             Layer& L = K.L[(size_t) il];
             const bool lastl = il + 1 == NL;
-            if (K.rfeat)
+            if (K.rfeat && capture_rfeat)
                 for (int k = 0; k < 5; ++k)
                     if (FEAT_L[k] == il) k_d2_feat<<<cdiv(T * N, 256), 256, 0, K.st>>>(K.x, T, k, nullptr, K.rfeat);
             if (hfeat && c == 0)   // --feat (21 Dec): the inputs of layers 2, 14, 26, 38, 50 (the DFlash 2 drafter's features)
@@ -988,14 +1030,14 @@ struct Engine {
                 break;
             }
             if (one) mv2<0>(K, L.qkvg, K.xa, K.qkvg, cq);
-            else gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, K.xa16, T, K.qkvg, QKVG, K.st);
+            else gemm_q4k(L.qkvg.d, L.qkvg.rows, L.qkvg.nb, K.xa16, T, K.qkvg, QKVG, K.st, L.qkvg.compact);
             k_qk<<<dim3(QHC + 1, T), HD, 0, K.st>>>(K.qkvg, QKVG, L.qn, L.kn, pos0, L.swa ? 1 : 0, M.rope_base, L.K, L.V, L.cap, dtok);
             attention(K, L, pos0, T, dtok);
             if (!one && xdma) {
                 xjoin_dma(K, c, T, L.pa, L.fn, nullptr, K.xa16, &L.o, K.o16);
             } else {
                 if (one) mv2<0>(K, L.o, K.o, K.part, co, true);
-                else gemm_q4k(L.o.d, L.o.rows, L.o.nb, K.o16, T, K.part, N, K.st);
+                else gemm_q4k(L.o.d, L.o.rows, L.o.nb, K.o16, T, K.part, N, K.st, L.o.compact);
                 k_join<<<T, 1024, 0, K.st>>>(K.part, K.X, dtok ? 0u : K.jk++, c, K.x, L.pa, L.fn, one ? K.xa : nullptr, one ? nullptr : K.xa16,
                                              one && send, dtok, 2u * il);
             }
@@ -1003,9 +1045,9 @@ struct Engine {
                 mv2<0>(K, L.gu, K.xa, K.gu, cg);
                 mv2<1>(K, L.fd, K.gu, K.part, cd, true);
             } else {
-                gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16, T, K.gu, 2 * FFC, K.st);
+                gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16, T, K.gu, 2 * FFC, K.st, L.gu.compact);
                 k_swiglu16<<<cdiv(T * FFC, 256), 256, 0, K.st>>>(K.gu, K.h16, T);
-                if (!xdma) gemm_q4k(L.fd.d, L.fd.rows, L.fd.nb, K.h16, T, K.part, N, K.st);
+                if (!xdma) gemm_q4k(L.fd.d, L.fd.rows, L.fd.nb, K.h16, T, K.part, N, K.st, L.fd.compact);
             }
             const float* wn = lastl ? K.onorm : K.L[(size_t) il + 1].an;
             if (!one && xdma) xjoin_dma(K, c, T, L.pf, wn, lastl ? K.xa : nullptr, lastl ? nullptr : K.xa16, &L.fd, K.h16);
@@ -1226,8 +1268,19 @@ struct MgServe : q4e::ServeEngine {
         while (k < (int) a.size() && k < n && a[(size_t) k] == b[k]) ++k;
         return k;
     }
+    // the snapshot to go on from when a prompt shares p tokens with a conversation, -1: none (rewind's rule)
+    int snap_for(const std::vector<Snap>& v, int p) const {
+        const int slack = std::min(M.ctx, M.swa_window + M.tmax) - M.swa_window;
+        int b = -1, kept = 0;
+        for (int i = 0; i < (int) v.size(); ++i) {
+            const int s = v[(size_t) i].pos, k = s >= p ? (v[(size_t) i].hi - p <= slack ? p : 0) : s;
+            if (k > kept) b = i, kept = k;
+        }
+        return b;
+    }
     // a request's ids: the conversation in RAM that shares more with them comes onto the cards; one that the request would write over goes
-    // to RAM first (mg_park.cuh)
+    // to RAM first (mg_park.cuh). When they share only its beginning (30 Dec: the same instructions, another conversation) it stays in RAM and
+    // the cards get a copy up to one of its snapshots
     void batch_adopt(const int* ids, int n) override {
         if (pk.budget == 0 || !g_il) return;
         const int here = snaps.empty() ? 0 : snaps.back().pos;   // what can go to RAM (a read that was cancelled leaves toks short of its prompt)
@@ -1241,7 +1294,7 @@ struct MgServe : q4e::ServeEngine {
             const int s = common(pk.disk[(size_t) i].toks, ids, n - 1);
             if (s > bs) d = i, b = -1, bs = s;
         }
-        if (here >= 1024 && same < here / 2) {
+        if (here >= 1024 && (same < here / 2 || here - same >= park_lost)) {
             if (b >= 0) pk.parked[(size_t) b].used = ++pk.clock_;
             if (d >= 0) pk.disk[(size_t) d].used = Parker::wall();   // (not the one the disk's limit lets go of)
             const std::vector<int> want = b >= 0 ? pk.parked[(size_t) b].toks : d >= 0 ? pk.disk[(size_t) d].toks : std::vector<int>();
@@ -1256,6 +1309,9 @@ struct MgServe : q4e::ServeEngine {
                 for (int i = 0; i < (int) pk.disk.size(); ++i)
                     if (pk.disk[(size_t) i].toks == want) d = i;
             }
+            if (b < 0 && d < 0 && same >= 1024)   // nothing shares more than the one just parked: its beginning
+                for (int i = 0; i < (int) pk.parked.size(); ++i)
+                    if (pk.parked[(size_t) i].nprompt == here && common(pk.parked[(size_t) i].toks, ids, n - 1) >= std::min(same, here)) b = i, bs = same;
         }
         if (d >= 0) {
             const double t0 = now_s();
@@ -1271,6 +1327,20 @@ struct MgServe : q4e::ServeEngine {
         }
         if (b < 0) return;
         const double t0 = now_s();
+        if (Conv& o = pk.parked[(size_t) b]; bs < o.nprompt / 2 || o.nprompt - bs >= park_lost) {
+            const int j = snap_for(o.snaps, bs);
+            if (j < 0) return;   // nothing to go on from: read from 0, and it stays
+            Snap& s = o.snaps[(size_t) j];
+            const int at = s.pos;
+            for (auto& x : snaps) pk.drop(x);
+            snaps.clear(), nprompt = 0;
+            pk.global_kv(o, at, false, o.nprompt);
+            toks.assign(o.toks.begin(), o.toks.begin() + at);
+            pk.restore(s), hi = s.hi, o.used = ++pk.clock_;
+            pk.take(snaps, at, hi);
+            std::fprintf(stderr, "mg serve: the first %d tokens of a conversation of %d from RAM in %.0f ms (%d shared)\n", at, o.nprompt, (now_s() - t0) * 1e3, bs);
+            return;
+        }
         Conv v = std::move(pk.parked[(size_t) b]);
         pk.parked.erase(pk.parked.begin() + b);
         for (auto& s : snaps) pk.drop(s);
@@ -1294,6 +1364,7 @@ struct MgServe : q4e::ServeEngine {
     std::string vram(long mib, int gpu) override { return vram_lend(M, mib, gpu, (int) std::max(toks.size(), (size_t) hi) + 4096); }
     bool vram_lent() const override { return g_lent; }
     int nprompt = 0;
+    int park_lost = env("MG_PARK_LOST") ? std::max(1, std::atoi(env("MG_PARK_LOST"))) : 16384;   // a conversation is parked before a request writes over this much of it
     // MG_LOG_TOKS=FILE (21 Dec, for the drafter's offline judge): every conversation as int32 n_prompt, n, ids
     void log_toks() {
         static const char* f = env("MG_LOG_TOKS");
@@ -1331,8 +1402,11 @@ struct MgServe : q4e::ServeEngine {
     int prefill(const int* ids, int n, const std::function<bool(int)>& chunk_done) override {
         ReadPower::Hold power_hold(n);   // MG_READ_POWER: the higher limit while a long read runs (q4e's)
         int next = -1;
+        const int start = g_il ? first_message(ids, n) : 0;
         for (int i = 0; i < n;) {
-            const int pos = (int) toks.size(), T = g_il && n - i <= short_read ? std::min(WMAX, n - i) : std::min(M.tmax, n - i);
+            const int pos = (int) toks.size();
+            int T = g_il && n - i <= short_read ? std::min(WMAX, n - i) : std::min(M.tmax, n - i);
+            if (i < start) T = std::min(T, start - i);
             if (pos + T > M.ctx) throw std::runtime_error("the prompt is longer than the context");
             const int end = pos + n - i;
             row0 = 0;
@@ -1344,17 +1418,32 @@ struct MgServe : q4e::ServeEngine {
                 next = nx[T - 1], row0 = T - 1;
                 if (dr) dr->after(), dr->wrote(pos, T);
             } else {
+                const bool old_cap = E.capture_rfeat;
+                if (dr && dr->d2_inj) E.capture_rfeat = (pos + T > end - D2RING + 2 * WMAX);
                 next = E.run(ids + i, T, pos, -1, nullptr, i + T >= n);
+                E.capture_rfeat = old_cap;
                 if (dr) dr->after_chunk(pos, T, end);
             }
             toks.insert(toks.end(), ids + i, ids + i + T);
             i += T;
+            if (i == start) pk.take(snaps, pos + T, hi);
             if (!chunk_done(i)) return -1;
         }
         nprompt = (int) toks.size();
         if (dr) dr->new_reply();
         if (g_il) pk.take(snaps, nprompt, hi);
         return next;
+    }
+    // MG_SNAP_START (30 Dec): where the conversation's first message ends (the instructions and the tools), as a count of ids, when it is read
+    // now and is MG_SNAP_START tokens or longer; else 0. A snapshot there lets another conversation with the same instructions go on from it
+    int snap_start = env("MG_SNAP_START") ? std::max(0, std::atoi(env("MG_SNAP_START"))) : 2048;
+    int first_message(const int* ids, int n) const {
+        if (snap_start <= 0) return 0;
+        for (int t : toks)
+            if (t == 200008) return 0;
+        for (int i = 0; i < n; ++i)
+            if (ids[i] == 200008) return (int) toks.size() + i + 1 >= snap_start && n - i - 1 > short_read ? i + 1 : 0;
+        return 0;
     }
     int row0 = 0;   // the logits row of the prompt's last token (a read through windows)
     int short_read = env("MG_SHORT") ? std::atoi(env("MG_SHORT")) : 2 * WMAX;
