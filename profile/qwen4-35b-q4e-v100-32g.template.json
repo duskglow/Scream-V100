@@ -2,6 +2,7 @@
  "tokenizer": "{{TOKENIZER}}",
  "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
  "family": "qwen4",
+ "auto_pin": true,
  "port": 8080,
  "gpu": "0,1",
  "drafting": "mtp",
