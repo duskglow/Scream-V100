@@ -505,6 +505,7 @@ P100 cards.
 |---|---|---|---|
 | `q4_k_xl` (default) | Unsloth's UD-Q4_K_XL | 36 GB | both configs, 786,432 positions |
 | `q3_k_xl` | Unsloth's [UD-Q3_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q3_K_XL) | 19 GB (its second shard is UD-Q4_K_XL's) | both configs, 786,432 positions, **more of them on the cards**; the four-chat config reads in chunks of 4096 |
+| `q4_k_m` | Unsloth's [UD-Q4_K_M](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M) | 24 GB (its second shard is UD-Q4_K_XL's) | both configs, as `q4_k_xl`. Measured on [two V100](#two-tesla-v100-32-gb), not yet on P100 |
 | `q5_k_xl` | Unsloth's [UD-Q5_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q5_K_XL) | 43 GB | one chat, **262,144 positions** on 16 GB cards |
 | `abliterated` | SC117's [abliterated UD-Q4_K_XL](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/tree/4506910f25535c114bb2139213518677e6c1335e/UD-Q4_K_XL) | 25 GB (its second shard is Unsloth's) | both configs, as `q4_k_xl` |
 
@@ -527,6 +528,11 @@ fits on 2x12 GB (`--max-context 65536`; 32k with UD-Q3_K_XL).
 Not measured: UD-Q2_K_XL's quality against llama.cpp (no KL run yet). What has been checked is the repack, which reproduces ggml's
 IQ3_XXS decoder exactly on 20,000 random superblocks (PR #90 review), and that UD-Q3_K_XL is unchanged: byte-identical replies
 before and after on three prompts, within 1.3 % in time.
+
+**Two Quadro P5000 with UD-Q2_K_XL: please pull and build again** if yours is from before 1 Jan 2027 (late). The P5000's own decoders for reading
+(f32, and `Q4E_PF_DP4A`'s) did not look at the mark: they took IQ3_XXS rows from IQ3_S's grid and four times too big, so a prompt was read with wrong
+weights, and only writing was right. SocketSmith found it ([#163](https://github.com/Megla123/Scream-P100/pull/163)). On 200,000 random superblocks of each type both
+decoders now give the P100 decoder's values up to f16's rounding. The other cards never had it.
 
 The room it frees goes to the K/V cache on the cards: at load 5.81 GB stay free a card (UD-Q4_K_XL: 3.01 GB), and slot 0 keeps
 270,532 positions on the cards instead of 21,792, so a long conversation reads less from host memory. Measured in one window
@@ -706,8 +712,8 @@ the P100's kernels and bits.
 > card, Driver 580.196.07, CUDA 12.9, 46 GiB RAM, `UD-Q4_K_M`. The P100 build (`sm_60`) is unchanged.
 
 The same sources build for two **Tesla V100 32 GB** (`sm_70`, 80 SMs, 900 GB/s HBM2, Volta Tensor Cores) with `--v100`
-into `build-v100/`. Everything V100-specific sits behind `#if defined(Q4E_V100) && Q4E_V100`, leaving the P100 `sm_60`
-build byte for byte identical:
+into `build-v100/`. Everything V100-specific sits behind `#if defined(Q4E_V100) && Q4E_V100`, and the P100's
+`sm_60` kernels stay as they were ([compared](HISTORY.md)):
 
 - **Volta Tensor Core prompt path (`engine-q4e/src/q4e_v100.cuh`, `Q4E_V100_TC=1`).** Uses native `sm_70` `HMMA.884`
   Tensor Core GEMMs (FP16 inputs with FP32 accumulation) for the chunked prompt reader's dense projections, hyper-connection
@@ -716,7 +722,8 @@ build byte for byte identical:
 - **Volta L1-bypass coherence (`engine-q4e/src/q4e_meet.cuh`).** Volta's write-back L1 cache hides plain inter-block and
   P2P stores from polling SMs that Pascal's write-through L1 exposed. On V100, `Q4E_MEET` defaults to `1` (`__threadfence()`
   in `grid_meet`) and the 404 Engine's inter-block/P2P handoffs and `XNONE`/`XNIL` resets use `st.global.cg` / `st.global.wt`
-  and `__ldcg` via helpers that compile to plain stores/loads on Pascal.
+  and `__ldcg` via helpers. On the other cards the helpers are macros, the plain store or load itself: as functions they gave
+  the P100 other machine code.
 - **No-P2P fused decode (`solo` + `mix5` + `leapin` + `leaprt` + `leapmoe` + `leapflow`).** On V100 without P2P, `k_w_mix5`
   and `k_moe_x` run cleanly over the host-memory exchange path, keeping all 404 Engine writing wins available even on
   PCIe-only boards without peer access.
@@ -795,6 +802,7 @@ bash run.sh DATA
 | `Q4E_DFLASH2` | none | a DFlash 2 drafter's Q8_0 GGUF beside the MTP layer (P100 build; [below](#sampled-replies-and-a-smaller-reader-22-dec-2026)): not recommended for this engine as it is |
 | `Q4E_BATCH_DRAFTS` | 1 | 0: one token a conversation a window, no drafts |
 | `Q4E_EXTRA_GGUF` | none | one more GGUF, for the tensors the model lacks (ggml-org's MTP layer, above) |
+| `Q4E_LOOP_SHARE` | 1 | 0: a layer that is an earlier one again (Agnes 3.1 Flash) gets its own weights on the cards |
 | `Q4E_BATCH_RATE` | 0 (four chats: 1) | (1 Jan) 1: a window of several conversations is planned with the prices of the kernels of 30 Dec and 1 Jan, and a row whose draft falls out goes to another conversation |
 | `Q4E_BATCH_CHAIN_MS` | 1.5 (four chats: 0.7) | the plan's price of an MTP chain step |
 | `Q4E_LOOKUP_LONG`, `Q4E_LOOKUP_AGREE`, `Q4E_GUESS_CUT` | off | (1 Jan) three ideas that [did not pay](#faster-again-reading-and-writing-1-jan-2027) |
@@ -866,7 +874,7 @@ On by default in the engine since 8 Dec (`Q4E_OFF=name` turns one off; `Q4E_ON=n
 an alternative to `run.sh`'s `numactl --interleave=all` (the same speed on our board). Since 30 Dec strictly so, when the node's free and
 cached memory hold it ([why](#two-socket-boards)); `Q4E_NUMA_STRICT=0`: as before.
 
-`Q4E_MTP_BLOB=file` reads the MTP layer's bytes (`blk.40.*`, one run of the first shard) from that file instead of the GGUF: a
+`Q4E_MTP_BLOB=file` reads the MTP layer's bytes (the block with `nextn.*`: `blk.40.*`, one run of the first shard) from that file instead of the GGUF: a
 way to try Qwen's MTP update of 7 Dec on a first shard of the release before it without rewriting it (`setup.sh` updates the
 file itself, see [The MTP update of 7 Dec](#the-mtp-update-of-7-dec)).
 
@@ -1306,6 +1314,26 @@ without reasoning, two pictures in one request, a follow-up question, a 1920 x 1
 are the same to the character, the others part after a few tokens, as text does between the two engines. Picture requests
 sent at the same time as others (moved into a slot while writing, read beside another conversation) answered the same as alone.
 
+## Agnes 3.1 Flash (48 layers, 1 Jan 2027)
+
+[Agnes 3.1 Flash](https://huggingface.co/Agnes-AI/Agnes-3.1-Flash) (Apache 2.0) has Qwen4-35B-A3B's sizes and n-gram table, but 48 layers: 16-19 come
+again as 20-23 and as 24-27, each time with states and K/V of their own, and the MTP layer is `blk.48`
+([issue #148](https://github.com/Megla123/Scream-P100/issues/148)). q4e takes the number of layers from the file (every `blk.N` but the MTP layer), and a layer that is an
+earlier one again runs on that one's weights: 40 layers' weights are on the cards, not 48.
+
+- **What counts as the same.** The tensors a quantizer leaves alone (the router, the norms, the recurrence's own) have to match byte by byte. The quantized
+  ones can differ in type, because Q4_K_M gives some layers Q6_K and others Q4_K: the later layer then runs on the first one's. `Q4E_LOOP_SHARE=0` gives every
+  layer its own weights. A layer with n-gram weights is never shared.
+- **Qwen4-35B-A3B** has no such layers and loads as before.
+- **The config** is Qwen4's with [this Q4_K_M](https://huggingface.co/analogalok/Agnes-3.1-Flash-GGUF) as the model and no `Q4E_EXTRA_GGUF` (the MTP layer is in the file). The tokenizer is Qwen4's with
+  Agnes's chat template.
+
+Two Titan Xp 12 GB ([their config](#titan-xp-sm_61-12-gb-cards)) with 128k of context, `Q4E_KV_KEEP_MIB=240 Q4E_KV_KEEP_TIER_MIB=240` and that Q4_K_M, temperature 0: a fresh story at 122
+tokens/s, a new program at 208 (Qwen4-35B-A3B there: 146 and 195), short prompts read at 500-560 in chunks of 256, 77 MB free on a card. llama.cpp b13494 writes at 31 on
+the same cards, without drafts. In eight replies of 160 tokens the two engines part after 4 to 67 tokens, each time where two or three words are close. Agnes has not run on a P100 yet, and
+`setup.sh` does not know the model. A stand-in has run there: our Qwen4 file read as 48 layers, with 16-19 three times. One copy of their weights writes what a copy for each layer writes (13 of 13 replies), and the same
+without drafts (12 of 12).
+
 ## Titan Xp (sm_61, 12 GB cards)
 
 `ARCH=sm_61 bash engine-q4e/build.sh` builds q4e for two Titan Xp 12 GB (GP102) and ggml-org's GGUF
@@ -1317,7 +1345,7 @@ the default build compiles the same sources as without it (`unifdef -UQ4E_TITAN`
 - **12 GB instead of 16.** The Q6_K down experts (20 layers of the file it was made with; none of the 40 main layers in
   ggml-org's Q4_K_M as of 22 Dec, [#64](https://github.com/Megla123/Scream-P100/issues/64)) become Q5_K at load, with a port of llama.cpp's
   `quantize_row_q5_K_ref` (MIT): 480 MiB less a card, a largest per-layer error of 1.8-3.9 % of max |w| (`Q4E_KEEP_Q6K=1`
-  keeps Q6_K). `Q4E_SNAP_T`: GDN snapshots only for draft windows up to that size; `Q4E_GRAPH_T`: exact graphs only up to
+  keeps Q6_K). `Q4E_SNAP_T`: GDN snapshots only for draft windows up to that size (with a `--spec` or `--lookup` that needs more the engine stops at the start); `Q4E_GRAPH_T`: exact graphs only up to
   that size (larger windows run their parts directly since [#75](https://github.com/Megla123/Scream-P100/pull/75)); the
   reader's K/V staging in segments of 16,384 positions (32 MiB instead of 128; `-DQ4E_QSA_SEG` through
   `Q4E_NVFLAGS`); the two-tier K/V threshold follows `Q4E_PF_CHUNK`; `Q4E_NO_MTP_LAYER=1` loads no MTP layer.
@@ -1332,8 +1360,9 @@ The 64k server on 2 × 12 GB (Strata 0.2.29's server, one chat at a time):
 ```
 Q4E_EXTRA_GGUF=/path/to/mtp-Qwen4-35B-A3B-Q4_K_M.gguf
 Q4E_PF=1 Q4E_PF_CHUNK=512 Q4E_PF_TSKIP=1 Q4E_PF32_MOE=1     # 1,024-token chunks do not fit
-Q4E_KV_CACHE=6144 Q4E_KV_KEEP_MIB=300 Q4E_KV_KEEP_TIER_MIB=300 Q4E_SNAP_T=5 Q4E_GRAPH_T=4
---native Qwen4-35B-A3B-Q4_K_M.gguf --mtp nextn --draft-vocab draft_vocab_latin.bin --max-context 65536 --spec 3
+Q4E_KV_CACHE=6144 Q4E_KV_KEEP_MIB=300 Q4E_KV_KEEP_TIER_MIB=300 Q4E_SNAP_T=8 Q4E_GRAPH_T=4
+Q4E_ON=joint,kdense,khead,leap,leapmoe,moetg,rt1
+--native Qwen4-35B-A3B-Q4_K_M.gguf --mtp nextn --draft-vocab draft_vocab_latin.bin --max-context 65536 --spec 3 --lookup 7
 --conversation-cache-mib 0
 ```
 
@@ -1366,12 +1395,28 @@ picture as before. Same cards at 180 W, UD projector `mmproj-F16.gguf`; the CPU 
 | 1280 x 800, 1920 x 1080 | ~1,000 | 20.4 s | **0.86-0.88 s** | 2.22 s |
 
 Through our server (`serve_qwen4.py` on Strata 0.2.9), one run, chunks of 512. Add to the command above `--vision` and `Q4E_VIT=/path/to/mmproj-F16.gguf`, and to the
-config the `vision` lines of [Pictures](#pictures). VRAM is tight: with a desktop on the first card (226 MiB for Xorg and GNOME) the engine did not
+config the `vision` lines of [Pictures](#pictures). With pictures take `Q4E_SNAP_T=5` and at most `--lookup 4`: a screenshot wants 0.09 GB of a card's free VRAM, and `Q4E_SNAP_T=8`
+leaves less than 0.08, so the CPU would read it (by the numbers here, not tried). VRAM is tight anyway: with a desktop on the first card (226 MiB for Xorg and GNOME) the engine did not
 load at all with 64k of context, so give the desktop another card or none.
 
 Limits: prompts read slower than llama.cpp (1,150 tokens/s) and Strata (1,212) on the same cards; Titan Xp
 only (a GTX 1080 Ti's 11 GB will most likely not fit); 64k of context (K/V past 6,144 positions in host memory; 128k does not
 fit, the MTP layer's K/V stays on the cards); Pascal stops at driver 580 and CUDA 12.9.
+
+**Copied text** (1 Jan 2027): with 404 Engine's kernels above prompt lookup pays here too, and the longest windows pay most. `--lookup 7` with `Q4E_SNAP_T=8` instead of 5, for
+120 MiB a card (74 MiB are then free; the P100's `--lookup 4` is for kernels that these cards do not run). Through the server, temperature 0, one run each, the same replies to the last character:
+
+| | no lookup | `--lookup 4` | **`--lookup 7`, `Q4E_SNAP_T=8`** |
+|---|---|---|---|
+| A name changed all over a file (1,800 tokens) | 185.5 | 266.8 | **328.0** |
+| One function of a file changed (1,100) | 187.2 | 271.7 | **331.1** |
+| A text corrected (281) | 218.7 | 215.4 | 225.0 |
+| A new program (600) | 195.2 | 193.1 | 194.0 |
+| A fresh story (400) | 146.2 | 146.2 | 146.0 |
+| A summary of 6,300 tokens (112) | 187.5 | 176.2 | 176.1 |
+
+`Q4E_GRAPH_T=8`, exact graphs for these windows too, writes the first two at 340.5 and 341.9, but leaves 18 MiB free. With the engine of 13 December, before 404 Engine's kernels, `--lookup 4` brought the
+first one from 154.5 to 170.7 and took the corrected text from 178.4 to 153.5.
 
 ## Tesla P40 (sm_61, 24 GB cards)
 
@@ -1571,7 +1616,8 @@ after a load), 155 MB more a card, writing unchanged. Not the same bits: one 15k
   questions read in 160 ms each and answered alongside it). Two conversations longer than the large extra slot take turns:
   the second one's prompt, or its reply once its slot is full, waits for the first one's reply to end (Strata's server, taught
   by `setup.sh`, retries for up to ~40 minutes, a try a second). A fifth conversation waits for a free slot.
-- 404 Engine's writing kernels and ours of 1 Jan 2027 run on two P100; several conversations at once use most of them, other cards none.
+- 404 Engine's writing kernels and ours of 1 Jan 2027 are on in the configs for two P100, where several conversations at once use most of them. The V100's
+  four-chat config has a part of them. For other cards `setup.sh` leaves them out.
 - Two cards only.
 
 ## Credits

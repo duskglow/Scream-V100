@@ -519,7 +519,7 @@ g++ -O2 -std=c++17 -I$L/include -I$L/ggml/include -o engine-m5n/ref/ref_dump eng
 ### Other cards
 
 We build and test on the P100 (sm_60) only. Since 31 Dec two of a window's joined launches (`M5N_GDPS=2`, `M5N_SJ`) want 56 SMs a card, because their 56 blocks wait for each other; the third (`M5N_GWR`) goes with them, or with the processors' experts. The engine looks at the cards at the start and keeps to the
-launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work does not depend on it: a window's attention at once runs everywhere, the processors' experts where the processor has AVX-512 or AVX2, with or without P2P. Four reports from other machines, the first two of that build too:
+launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work does not depend on it: a window's attention at once runs everywhere, the processors' experts where the processor has AVX-512 or AVX2, with or without P2P. Five reports from other machines, the first two of that build too:
 
 - **Two Titan Xp 12 GB** (sm_61; dexmac221, [#81](https://github.com/Megla123/Scream-P100/issues/81)): `ARCH=sm_61 bash engine-m5n/build.sh`,
   which also makes FP32 the default read. (A GP102 or GP104 runs FP16 at 1/64 of its FP32 rate: on these cards the default sm_60 build,
@@ -538,6 +538,7 @@ launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work d
   **The build of 31 Dec** (`3d47b7a`, `-c 128k`, one run each, in a virtual machine with eight cores for both cards): **76.1 tok/s** warm and 74.0 over 512 tokens (75.8 and 73.7 with the build of 30 Dec),
   **1,200 tok/s** reading the same prompt, the same greedy replies. It starts in 16.4 s, and in 24.1 with `M5N_HEXP_OWN`, `M5N_ATW` and `M5N_ATS` off: the experts in pages of the engine's own help the start on a
   machine with neither 56 SMs a card nor AVX-512, too. This Xeon has no AVX-512, so the missing experts go over PCIe.
+  Blocks of 512 threads for a window's dense products (`M5N_MVPB`) are a hair faster there than 640 (76.85 against 76.7 tok/s; 1024: 76.6), with the same replies. Since 1 Jan 2027 they are the default on cards with fewer than 56 SMs.
 - **RTX 4070 12 GB + RTX 3060 12 GB** (sm_86; dexmac221): `ARCH=sm_86 bash engine-m5n/build.sh`, a Xeon E5-2673 v3 (12 cores for both cards, AVX2), 128 GB of DDR3, PCIe 3.0 x16 without P2P, 170 and 150 W, `-c 65536`.
   About 34 % of the expert halves are in VRAM. With `M5N_CPU=5` (`auto` stays off: six cores a card) **92 tok/s** writing (median of six 400-token replies, wall clock), new code 101 and 113 (first and second run), a file edited **150**,
   89 after a 2,355-token prompt, which it reads at 942. With three threads a card 86, 94 and 107, 139 and 84; with `M5N_CPU=0` 75, 78 and 91, 118 and 69. The same greedy replies, and the same logits for each of 119 tokens written after 37 and
@@ -545,6 +546,16 @@ launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work d
 - **Two P100 without P2P** (Dell R740; propane865, [#78](https://github.com/Megla123/Scream-P100/pull/78)): the engine finds that a test store between
   the cards does not arrive and exchanges through mapped host memory. A 4,198-token prompt read in chunks at 773 tok/s, and
   its 128 greedy tokens were the same as with the prompt read one token at a time (83 tok/s).
+- **Two P100 on one processor, at three power limits** (HP Z440, a Xeon E5-2680 v4 with 14 cores, 128 GB of RAM, PCIe 3.0 x16; km4gkd, [#124](https://github.com/Megla123/Scream-P100/issues/124)):
+  the build of 28 Dec (`5d92a63`) with `-c 512k`, `bench.py`, one run a limit, in tok/s. Above 150 W only reading still gains.
+
+  | | 125 W | 150 W | 175 W |
+  |---|---:|---:|---:|
+  | fresh text | 134.9 | 139.0 | 139.7 |
+  | edits (py / md) | 181.5 / 143.2 | 187.2 / 147.6 | 187.8 / 147.7 |
+  | reading a 35,415-token prompt | 1,715 | 1,838 | 1,942 |
+
+  Seven cores a card, so `M5N_CPU=auto` leaves the missing experts to PCIe there; `M5N_CPU=5` has not been tried on it.
 
 ## Run
 

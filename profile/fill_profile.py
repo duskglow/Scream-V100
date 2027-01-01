@@ -307,6 +307,9 @@ def main():
     if a.v100 and a.engine == "q4e":
         cfg["env"]["Q4E_V100_TC"] = "1"
         cfg["env"].setdefault("Q4E_PF_CHUNK", "2048" if one_card else "4096")
+        if a.one_chat and not one_card:
+            # --one-chat starts from the P100 one-chat template; keep Q4E_ON to switches verified on V100
+            cfg["env"]["Q4E_ON"] = "att1,gdns,leapin,leaprt,leapmoe,leapflow,mix5,solo,ehw,khead,dhead,kdense,kple,i2f@2-8,routerw,ehtwo,moetd5,hcm2,couple"
     if one_card and a.engine == "q4e":
         cfg["env"]["Q4E_ONE_CARD"] = "1"
         if a.one_chat:
